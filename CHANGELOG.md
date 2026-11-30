@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Starting a service with `user` or `group` no longer hides PID 1
+  from root in the container.** After the first such start,
+  `/proc/1/environ` and `/proc/1/exe` could only be read with
+  `CAP_SYS_PTRACE`, which a `docker exec` and the processes in a
+  container do not have. Tools that look at PID 1 to find out what they
+  run in then failed or warned (facter: `Unable to getenv for pid 1`),
+  and only in containers that had such a service. PID 1 now stays as
+  readable as it is before any service starts.
+
 ## v0.9.0
 
 ### Added

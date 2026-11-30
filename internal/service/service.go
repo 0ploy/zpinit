@@ -67,7 +67,7 @@ func Spawn(cfg config.Service, baseEnv []string, r *reaper.Reaper, log *slog.Log
 	}
 
 	proc, exitCh, spawnErr := r.SpawnTracked(func() (*os.Process, error) {
-		if err := cmd.Start(); err != nil {
+		if err := Start(cmd); err != nil {
 			return nil, err
 		}
 		return cmd.Process, nil

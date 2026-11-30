@@ -110,6 +110,18 @@ zpinit does not try to scrub `/proc/<pid>/environ`; doing so is not
 possible from userspace once the process has started. The mitigation
 is operator hygiene, not runtime enforcement.
 
+PID 1 is no exception: zpinit's own `/proc/1/environ` and `/proc/1/exe`
+are readable by root in the container. Starting a child under another
+identity (a service's `user` / `group`) has the side effect of marking
+zpinit non-dumpable, because the child switches identity in zpinit's
+address space before its exec; that would leave those files readable
+only with `CAP_SYS_PTRACE`, which root in a container does not have by
+default. zpinit undoes it after each such start. Left alone it would be
+no protection worth having: it would depend on whether some service
+happens to set `user`, and every child's environ stays readable either
+way. A zpinit the kernel itself started non-dumpable (a binary root
+cannot read, `fs.suid_dumpable`) is not touched.
+
 ## Parent-death signal and `pdeathsig = false`
 
 Every supervised child gets `Pdeathsig: SIGKILL`: if zpinit dies, the

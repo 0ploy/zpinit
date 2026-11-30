@@ -192,6 +192,12 @@ than moving a tag that is already pulled.
   start after entrypoint.d returns. A concurrent `wait4(-1)` steals
   the scripts' exit codes.
 
+- A child that may carry `SysProcAttr.Credential` is started with
+  `service.Start`, never `cmd.Start`. Go spawns vfork-style, so the
+  child's uid switch runs in zpinit's address space and leaves PID 1
+  non-dumpable (`/proc/1/environ` unreadable to container root, facter
+  warns); `service.Start` restores the flag.
+
 - `ZPINIT_ENV_FILE` is an internal/test override for the env-file path.
   Production always reads `/run/zpinit/env`. Don't expose it in
   `--help` or document it publicly. `ZPINIT_TEST_COVERDIR` is the
