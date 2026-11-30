@@ -133,7 +133,7 @@ func runResidentWrap(log *slog.Logger, cmdline []string, env map[string]string, 
 	}
 
 	proc, exitCh, err := r.SpawnTracked(func() (*os.Process, error) {
-		if err := cmd.Start(); err != nil {
+		if err := service.Start(cmd); err != nil {
 			return nil, err
 		}
 		return cmd.Process, nil

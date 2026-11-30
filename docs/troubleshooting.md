@@ -233,6 +233,25 @@ orphans (processes whose parent died, reparented to PID 1). So:
   PID 1 and zpinit is gone. If the CMD does not reap, add `--init` (or
   `ZPINIT_INIT=1`) to keep zpinit resident above it.
 
+## `/proc/1/environ`: Permission denied, as root
+
+**Symptom.** Root inside the container cannot read PID 1's `/proc`
+entries (`cat /proc/1/environ`, `readlink /proc/1/exe`), or a tool that
+looks there warns, for example facter: `Unable to getenv for pid 1,
+'Permission denied @ rb_sysopen - /proc/1/environ'`. It only shows in
+containers that have a service with `user` or `group`.
+
+**Why.** In v0.9.0 and earlier, starting a child under another identity
+left zpinit marked non-dumpable, and a non-dumpable process is readable
+in `/proc` only with `CAP_SYS_PTRACE`, which root in a container does
+not have by default. Nothing is broken beyond the read; services run
+normally.
+
+**Fix.** Upgrade: later versions keep PID 1 readable. If it still
+happens there, zpinit was started non-dumpable by the kernel (a binary
+root cannot read, or `fs.suid_dumpable`), which zpinit leaves alone;
+see [security.md](security.md).
+
 ## A warning about `machine.json` in a container
 
 **Symptom.** `machine settings file present but zpinit is not the

@@ -270,7 +270,7 @@ func (s *Server) start(req *execproto.Request) (*session, error) {
 	}
 
 	proc, exitCh, err := s.reaper.SpawnTracked(func() (*os.Process, error) {
-		if err := cmd.Start(); err != nil {
+		if err := service.Start(cmd); err != nil {
 			return nil, err
 		}
 		return cmd.Process, nil

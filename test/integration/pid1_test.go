@@ -14,13 +14,17 @@ import (
 )
 
 // The rest of this suite runs zpinit as an ordinary process, which
-// cannot observe the two things that only exist for PID 1: orphaned
-// grandchildren being reparented to zpinit (and reaped there), and the
-// container ending with zpinit's exit code. This test runs the real
-// binary as PID 1 in a throwaway container. It needs a docker CLI with
-// a reachable daemon and skips otherwise: the dev container has none,
+// cannot observe what only exists for PID 1. These tests run the real
+// binary as PID 1 in a throwaway container. They need a docker CLI with
+// a reachable daemon and skip otherwise: the dev container has none,
 // the ubuntu CI runner does.
-func TestPID1InContainer(t *testing.T) {
+
+// pid1Container starts zpinit as PID 1 of an alpine container with the
+// given services (file name under services/ -> TOML) and waits until
+// one of them is RUNNING. It returns a docker runner, the container
+// name and a reader for the container's logs.
+func pid1Container(t *testing.T, services map[string]string) (docker func(args ...string) (string, error), name string, logs func() string) {
+	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("docker PID 1 test is Linux-only")
 	}
@@ -35,31 +39,26 @@ func TestPID1InContainer(t *testing.T) {
 	// host's glibc, which an alpine (musl) container cannot load.
 	dir := t.TempDir()
 	bins := map[string]string{}
-	for _, name := range []string{"zpinit", "zpctl"} {
-		path := filepath.Join(dir, name)
-		build := exec.Command("go", "build", "-o", path, "../../cmd/"+name)
+	for _, bin := range []string{"zpinit", "zpctl"} {
+		path := filepath.Join(dir, bin)
+		build := exec.Command("go", "build", "-o", path, "../../cmd/"+bin)
 		build.Env = append(os.Environ(), "CGO_ENABLED=0")
 		if out, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("build %s: %v\n%s", name, err, out)
+			t.Fatalf("build %s: %v\n%s", bin, err, out)
 		}
-		bins[name] = path
+		bins[bin] = path
 	}
 
-	// app double-forks a short-lived grandchild: the subshell forks
-	// `sleep`, exits, and the sleep is reparented to PID 1. When it ends
-	// half a second later only PID 1 can reap it.
 	cfg := filepath.Join(dir, "etc")
-	writeFile(t, filepath.Join(cfg, "services", "10_app.toml"), `
-command = ["/bin/sh", "-c", "(sleep 0.5 &); exec sleep 60"]
-restart = "always"
-stop_timeout = "3s"
-`)
+	for file, toml := range services {
+		writeFile(t, filepath.Join(cfg, "services", file), toml)
+	}
 	if err := os.Chmod(cfg, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	name := fmt.Sprintf("zpinit-it-%d-%d", os.Getpid(), time.Now().UnixNano())
-	docker := func(args ...string) (string, error) {
+	name = fmt.Sprintf("zpinit-it-%d-%d", os.Getpid(), time.Now().UnixNano())
+	docker = func(args ...string) (string, error) {
 		out, err := exec.Command("docker", args...).CombinedOutput()
 		return string(out), err
 	}
@@ -72,7 +71,7 @@ stop_timeout = "3s"
 		"alpine:3.20", "zpinit"); err != nil {
 		t.Fatalf("docker run: %v\n%s", err, out)
 	}
-	logs := func() string {
+	logs = func() string {
 		out, _ := docker("logs", name)
 		return out
 	}
@@ -89,14 +88,28 @@ stop_timeout = "3s"
 		time.Sleep(100 * time.Millisecond)
 	}
 	if !strings.Contains(status, "RUNNING") {
-		t.Fatalf("app never RUNNING inside the container; status:\n%s\nlogs:\n%s", status, logs())
+		t.Fatalf("no service RUNNING inside the container; status:\n%s\nlogs:\n%s", status, logs())
 	}
 	if out, err := docker("exec", name, "cat", "/proc/1/comm"); err != nil || strings.TrimSpace(out) != "zpinit" {
 		t.Errorf("/proc/1/comm = %q (%v), want zpinit", strings.TrimSpace(out), err)
 	}
+	return docker, name, logs
+}
+
+// Orphaned grandchildren are reparented to zpinit (and reaped there),
+// and the container ends with zpinit's exit code.
+func TestPID1InContainer(t *testing.T) {
+	// app double-forks a short-lived grandchild: the subshell forks
+	// `sleep`, exits, and the sleep is reparented to PID 1. When it ends
+	// half a second later only PID 1 can reap it.
+	docker, name, logs := pid1Container(t, map[string]string{"10_app.toml": `
+command = ["/bin/sh", "-c", "(sleep 0.5 &); exec sleep 60"]
+restart = "always"
+stop_timeout = "3s"
+`})
 
 	// The orphaned grandchild gets reaped by zpinit, not left a zombie.
-	deadline = time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if strings.Contains(logs(), "reaped orphan") {
 			break
@@ -123,4 +136,37 @@ stop_timeout = "3s"
 	if err != nil || strings.TrimSpace(out) != "0" {
 		t.Errorf("container exit code = %q (%v), want 0; logs:\n%s", strings.TrimSpace(out), err, logs())
 	}
+}
+
+// Starting a service under another user must not cost root its view of
+// PID 1 in /proc: the child's uid switch happens in zpinit's address
+// space and leaves it non-dumpable unless zpinit undoes that. A
+// `docker exec` has no CAP_SYS_PTRACE, so it sees exactly what tools
+// inside the container see.
+func TestPID1StaysReadableWithUserService(t *testing.T) {
+	docker, name, logs := pid1Container(t, map[string]string{"10_app.toml": `
+command = ["/bin/sleep", "60"]
+user = "nobody"
+restart = "always"
+stop_timeout = "3s"
+`})
+
+	if out, err := docker("exec", name, "sh", "-c", "ps -o user,comm | grep sleep"); err != nil || !strings.Contains(out, "nobody") {
+		t.Fatalf("the service does not run as nobody: %q (%v); logs:\n%s", out, err, logs())
+	}
+	readable := func(when string) {
+		t.Helper()
+		for _, check := range []string{"cat /proc/1/environ >/dev/null", "readlink /proc/1/exe"} {
+			if out, err := docker("exec", name, "sh", "-c", check); err != nil {
+				t.Errorf("%s: `%s` failed: %v\n%s", when, check, err, out)
+			}
+		}
+	}
+	readable("after boot")
+
+	// Every start of such a service flips the flag again.
+	if out, err := docker("exec", name, "zpctl", "restart", "--wait", "app"); err != nil {
+		t.Fatalf("zpctl restart: %v\n%s", err, out)
+	}
+	readable("after a restart")
 }
