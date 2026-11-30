@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`zpctl cat NAME...` prints a service's config file.** Like
+  `systemctl cat`: the source TOML under a `# PATH` header, so you can
+  see what a service is configured to do without knowing which file
+  `services/` resolves its name to. Works for `.disabled` services and
+  for files skipped over a parse error. It shows the file as it is on
+  disk; `zpctl reread` tells you whether that differs from what is
+  running.
+
 ## v0.8.0
 
 ### Added
