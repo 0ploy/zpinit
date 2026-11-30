@@ -50,10 +50,17 @@ func Spawn(cfg config.Service, baseEnv []string, r *reaper.Reaper, log *slog.Log
 	if err != nil {
 		return nil, fmt.Errorf("stdout: %w", err)
 	}
-	stderrFile, stderrTarget, err := openLogTarget(cfg.Log.Stderr, os.Stderr)
-	if err != nil {
-		closeFile(stdoutFile)
-		return nil, fmt.Errorf("stderr: %w", err)
+	// stderr = "stdout" shares stdout's open file (or the container's
+	// stdout), so both streams interleave in write order.
+	var stderrFile, stderrTarget *os.File
+	if cfg.Log.Stderr == config.LogStdout {
+		stderrTarget = stdoutTarget
+	} else {
+		stderrFile, stderrTarget, err = openLogTarget(cfg.Log.Stderr, os.Stderr)
+		if err != nil {
+			closeFile(stdoutFile)
+			return nil, fmt.Errorf("stderr: %w", err)
+		}
 	}
 
 	cmd := exec.Command(cfg.Command[0], cfg.Command[1:]...)

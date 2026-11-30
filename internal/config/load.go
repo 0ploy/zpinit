@@ -128,6 +128,14 @@ func applyGlobalDefaults(g *Globals) {
 		// wakeup once per container per interval.
 		g.Resources.PollInterval = Duration(15 * time.Minute)
 	}
+	if g.Log.MaxSize == nil {
+		v := DefaultLogMaxSize
+		g.Log.MaxSize = &v
+	}
+	if g.Log.Backups == nil {
+		v := DefaultLogBackups
+		g.Log.Backups = &v
+	}
 }
 
 func loadServices(dir string, cfg *Config) error {
@@ -364,11 +372,43 @@ func applyServiceDefaults(s *Service, g *Globals, reloadOnChangeSet bool) {
 	if s.StopTimeout == 0 {
 		s.StopTimeout = g.DefaultStopTimeout
 	}
+	// An unset destination takes the [log] default from zpinit.toml:
+	// a file under dir when one is configured, else the container's
+	// own stream. An explicit "inherit" always wins over dir.
 	if s.Log.Stdout == "" {
-		s.Log.Stdout = "inherit"
+		if g.Log.Dir != "" {
+			s.Log.Stdout = filepath.Join(g.Log.Dir, s.Name+".log")
+		} else {
+			s.Log.Stdout = LogInherit
+		}
 	}
 	if s.Log.Stderr == "" {
-		s.Log.Stderr = "inherit"
+		switch {
+		case g.Log.Stderr == LogStdout:
+			s.Log.Stderr = LogStdout
+		case g.Log.Dir != "":
+			s.Log.Stderr = filepath.Join(g.Log.Dir, s.Name+".err.log")
+		default:
+			s.Log.Stderr = LogInherit
+		}
+	}
+	// Copies, so no two services (or a service and the globals) alias
+	// one pointer.
+	if s.Log.MaxSize == nil && g.Log.MaxSize != nil {
+		v := *g.Log.MaxSize
+		s.Log.MaxSize = &v
+	}
+	if s.Log.Backups == nil && g.Log.Backups != nil {
+		v := *g.Log.Backups
+		s.Log.Backups = &v
+	}
+	if s.Log.MaxAge == nil && g.Log.MaxAge != nil {
+		v := *g.Log.MaxAge
+		s.Log.MaxAge = &v
+	}
+	if s.Log.Compress == nil && g.Log.Compress != nil {
+		v := *g.Log.Compress
+		s.Log.Compress = &v
 	}
 	if s.Ready != nil {
 		if s.Ready.Interval == 0 {
@@ -439,6 +479,18 @@ func validate(cfg *Config) error {
 	// Negative durations parse fine ("-5s") but are born-expired
 	// contexts or instant SIGKILL escalations at runtime; a config
 	// that passes --check-config must not fail every boot.
+	if d := cfg.Globals.Log.Dir; d != "" && !filepath.IsAbs(d) {
+		errs = append(errs, fmt.Sprintf("[log].dir %q must be an absolute path", d))
+	}
+	if v := cfg.Globals.Log.Stderr; v != "" && v != LogStdout {
+		errs = append(errs, fmt.Sprintf("[log].stderr in zpinit.toml must be %q or unset, got %q", LogStdout, v))
+	}
+	if b := cfg.Globals.Log.Backups; b != nil && (*b < 0 || *b > MaxLogBackups) {
+		errs = append(errs, fmt.Sprintf("[log].backups must be between 0 and %d, got %d", MaxLogBackups, *b))
+	}
+	if a := cfg.Globals.Log.MaxAge; a != nil && *a < 0 {
+		errs = append(errs, "[log].max_age must be >= 0")
+	}
 	if cfg.Globals.BootTimeout < 0 {
 		errs = append(errs, "boot_timeout must be >= 0")
 	}
@@ -580,6 +632,20 @@ func validateService(s *Service) []string {
 		if isReservedEnvKey(k) {
 			errs = append(errs, fmt.Sprintf("env key %q is reserved (managed by the supervisor)", k))
 		}
+	}
+	if s.Log.Stdout == LogStdout {
+		errs = append(errs, "[log].stdout must be 'inherit' or an absolute path; 'stdout' is only valid for [log].stderr")
+	} else if IsLogFile(s.Log.Stdout) && !filepath.IsAbs(s.Log.Stdout) {
+		errs = append(errs, fmt.Sprintf("[log].stdout %q must be 'inherit' or an absolute path", s.Log.Stdout))
+	}
+	if IsLogFile(s.Log.Stderr) && !filepath.IsAbs(s.Log.Stderr) {
+		errs = append(errs, fmt.Sprintf("[log].stderr %q must be 'inherit', 'stdout', or an absolute path", s.Log.Stderr))
+	}
+	if b := s.Log.Backups; b != nil && (*b < 0 || *b > MaxLogBackups) {
+		errs = append(errs, fmt.Sprintf("[log].backups must be between 0 and %d, got %d", MaxLogBackups, *b))
+	}
+	if a := s.Log.MaxAge; a != nil && *a < 0 {
+		errs = append(errs, "[log].max_age must be >= 0")
 	}
 	if s.Ready != nil {
 		if len(s.Ready.Command) == 0 {

@@ -153,6 +153,16 @@ control_socket = "/run/zpinit.sock"
 [env]
 APP_ENV   = "production"
 LOG_LEVEL = "info"
+
+# Log destination and rotation defaults for services. See "Service
+# logs" below.
+[log]
+# dir       = "/var/log/zpinit"  # unset: services log to the container's stdout/stderr
+# stderr    = "stdout"           # unset: stderr gets its own destination
+max_size    = "50MiB"            # rotate a log file above this size; 0 = no size limit
+max_age     = 0                  # also rotate this long after the last rotation, e.g. "24h"; 0 = off
+backups     = 10                 # rotated copies kept per file; 0 = truncate only
+compress    = false              # gzip rotated copies (<path>.1.gz)
 ```
 
 `control_socket` sets where the daemon binds. On the client side,
@@ -162,6 +172,71 @@ default. Point a config-management tool that shells out to `zpctl` at a
 non-default socket by exporting `ZPINIT_SOCKET` once rather than
 threading `--socket` through every call. (This is a public client-side
 override, unlike the internal `ZPINIT_ENV_FILE` test hook.)
+
+### Service logs
+
+By default a service writes to the container's stdout/stderr
+(`inherit`). Two things change that:
+
+- **`[log] dir` in `zpinit.toml`** gives every service a log file
+  without touching the service files: `<dir>/<name>.log` for stdout
+  and `<dir>/<name>.err.log` for stderr. `/var/log/zpinit` is the
+  conventional choice. A service's output then goes to its file
+  *instead of* the container's stdout, never to both.
+- **A service's own `[log]` table** always wins, per stream. A path
+  there replaces the default file, and an explicit `"inherit"` keeps
+  that stream on the container's stdout/stderr even when `dir` is set.
+
+`stderr = "stdout"` makes stderr follow stdout to wherever that goes
+(the same file, or the container's stdout), with both streams
+interleaved in the order they were written. Set it on one service, or
+in `zpinit.toml` to make it the default for every service that does
+not name a stderr destination.
+
+**Rotation.** Every log *file* is rotated once it grows past
+`max_size`, or once `max_age` has passed since its last rotation,
+whichever comes first: the content is copied to `<path>.1` (older
+copies shift to `.2` ... up to `backups`, the oldest is deleted) and
+the file is truncated in place. The four keys in `zpinit.toml` are the
+defaults; a service's `[log]` table can override each of them.
+
+- `max_size = 0` and `max_age = 0` switch that trigger off. With both
+  off the file is never rotated (use that when logrotate owns it).
+- `max_age` is an interval, not a calendar schedule: `"24h"` rotates
+  a day after the previous rotation, not at midnight. Durations use
+  Go syntax, so a week is `"168h"`. An empty file is not rotated.
+  Together with `backups` it bounds how far back the logs reach:
+  `max_age = "24h"` with `backups = 14` keeps about two weeks.
+- `backups = 0` truncates without keeping a copy.
+- `compress = true` gzips each rotated copy to `<path>.N.gz`. It
+  happens after the live file has been truncated, so it does not
+  widen the loss window described below.
+
+What to know about it:
+
+- The file keeps its inode and the service keeps writing through the
+  descriptor it already has; no signal or restart is involved, and it
+  works with any program. This is the same technique as logrotate's
+  `copytruncate`, with the same cost: lines written in the instant
+  between the copy and the truncate are lost.
+- Limits are checked every 30 seconds, so a file can exceed `max_size`
+  by whatever the service writes in that time. Disk use per file is
+  bounded by roughly `max_size * (backups + 1)`, less with `compress`.
+- With no backup to date the file by (the first rotation, or
+  `backups = 0`), the `max_age` clock starts when zpinit first sees
+  the file, so it starts over if the container restarts.
+- If the copy cannot be written (full disk), the file is truncated
+  anyway and the failure is logged. The limit exists to bound disk
+  use; a log that cannot be rotated on a full disk only fills it faster.
+- Output on `inherit` is never rotated; that is the container
+  runtime's job.
+- Changing a destination or a limit is a config change like any other:
+  the affected services restart on the next `zpctl update`.
+
+Existing tooling that expects other file names (a previous
+supervisor's log directory, a log shipper's glob) can be pointed at
+the files with symlinks *to* them. The reverse does not work: zpinit
+refuses to write through a symlink at the log path itself.
 
 ### Globals env
 
@@ -423,6 +498,8 @@ DATABASE_URL = "postgres://..."
 
 # stdout/stderr destination. "inherit" (default) writes to the
 # container's stdout/stderr (the right answer for almost everything).
+# Left unset, a stream takes the [log] default from zpinit.toml: a
+# file under `dir` when that is set, else "inherit".
 # A path writes to a file with O_APPEND|O_NOFOLLOW: a symlink at the
 # leaf of the path is rejected at spawn time. Symlinked parent
 # directories resolve normally.
@@ -438,7 +515,12 @@ DATABASE_URL = "postgres://..."
 # "inherit" is unchanged across replicas.
 [log]
 stdout = "inherit"
-stderr = "inherit"
+stderr = "inherit"   # or "stdout": follow stdout's destination
+# Rotation of file destinations; both default to zpinit.toml's [log].
+# max_size = "50MiB"   # 0 = no size limit for this service's files
+# max_age  = "24h"     # 0 = no age limit
+# backups  = 10        # 0 = truncate without keeping a copy
+# compress = true      # gzip rotated copies
 
 # Optional readiness probe. Until this exits 0, the next service in
 # filename order does not start.
@@ -515,7 +597,10 @@ collisions, `exit_code_from` to a missing service) abort the load.
 - All durations (`boot_timeout`, `stop_timeout`, backoff settings,
   `[ready]` interval/timeout, entrypoint script timeout) are
   non-negative.
-- Byte sizes (`reserve_memory`) parse, use a known unit, and fit in
+- `[log]` destinations are `inherit`, an absolute path, or (stderr
+  only) `stdout`; `[log].dir` is absolute; `backups` is in `[0, 1000]`;
+  `max_age` is non-negative.
+- Byte sizes (`reserve_memory`, `[log].max_size`) parse, use a known unit, and fit in
   64 bits.
 - `entrypoint.d/` files are executable (warning, not error).
 - `control_socket` is an absolute path.

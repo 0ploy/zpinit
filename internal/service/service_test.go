@@ -367,3 +367,34 @@ func indexByte(s string, c byte) int {
 	}
 	return -1
 }
+
+// stderr = "stdout" sends both streams through one open file, so they
+// land in the stdout log in write order and no stderr file appears.
+func TestSpawn_StderrFollowsStdout(t *testing.T) {
+	r, log := setup(t)
+
+	out := filepath.Join(t.TempDir(), "out.log")
+	cfg := config.Service{
+		Name:    "test",
+		Command: []string{"/bin/sh", "-c", "echo one; echo two >&2; echo three"},
+		Log:     config.Logging{Stdout: out, Stderr: config.LogStdout},
+	}
+
+	p, err := Spawn(cfg, os.Environ(), r, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-p.Exit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout")
+	}
+
+	body, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "one\ntwo\nthree\n" {
+		t.Errorf("log content = %q", string(body))
+	}
+}

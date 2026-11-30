@@ -335,8 +335,28 @@ zpinit creates the parent directory, but refuses a symlink at the leaf
 (`O_NOFOLLOW`) and anything that is not a regular file. Both surface as
 a spawn error naming the path.
 
-There is no log rotation, by design. Use logrotate, or log to
-stdout and let the host collect.
+With `[log] dir` set in `zpinit.toml`, every service that does not
+say otherwise logs to `<dir>/<name>.log` and `<dir>/<name>.err.log`,
+so an empty `docker logs` is expected there. `zpinit --plan` prints
+each service's resolved destinations.
+
+## A log file suddenly got small, or lines are missing around a rotation
+
+**Why.** zpinit rotates log files by size (`[log] max_size`, 50MiB by
+default) and, if `max_age` is set, by time: the content moves to `<path>.1` and the file is truncated in
+place. Lines the service wrote in the instant between the copy and the
+truncate are lost; that window is inherent to rotating a file another
+process holds open.
+
+**Check.** The boot log carries `log rotated path=...` for each
+rotation. `log rotation ... backup failed, truncated without one`
+means the copy could not be written, usually a full disk. `compress
+failed, backup kept uncompressed` leaves a plain `<path>.1` behind.
+
+**Fix.** Nothing, if the size limit is what you want. To let logrotate
+own a file instead, set `max_size = 0` and `max_age = 0` for that service (or globally)
+and use logrotate's `copytruncate` mode; its default rename mode does
+not work, because the service keeps writing to the renamed file.
 
 ---
 

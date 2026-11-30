@@ -58,6 +58,12 @@ inode-comparison rotation detection cannot bypass this because every
 reopen goes through the same `O_NOFOLLOW` path. `readLastBytes` and
 the follow loop additionally require `Mode().IsRegular()`.
 
+Rotation follows the same rule: both the read handle it copies from
+and the write handle it truncates through are opened with
+`O_NOFOLLOW`, and the truncate only happens if that handle is still
+the file that was copied. Backups are created with `O_EXCL`, so a
+file planted at `<path>.1` is never written through.
+
 Without this hardening, an operator typo or a hostile service config
 could plant a symlink at a log path and cause zpinit to append a
 child's stdout into a sensitive file. Symlinked parent directories

@@ -5,6 +5,8 @@
 // returned struct having concrete values for every field.
 package config
 
+import "time"
+
 type Restart string
 
 const (
@@ -58,6 +60,8 @@ type Globals struct {
 	// autoscaler tuning. All fields default to zero; an absent
 	// [resources] block is identical to all defaults.
 	Resources Resources `toml:"resources"`
+	// Log holds the fleet-wide log destination and rotation defaults.
+	Log LogDefaults `toml:"log"`
 }
 
 // Resources is the [resources] section of zpinit.toml. ReserveCPU is
@@ -83,9 +87,89 @@ type Resources struct {
 	PollInterval Duration `toml:"poll_interval"`
 }
 
+// Log destination keywords. Anything else in [log].stdout/stderr is
+// an absolute file path.
+const (
+	LogInherit = "inherit"
+	// LogStdout is valid for stderr only: stderr follows stdout to
+	// wherever that goes (the same file, or the container's stdout).
+	LogStdout = "stdout"
+)
+
+// Rotation defaults for file log destinations, matching supervisord's
+// (50MB, 10 backups) so a migrated fleet keeps its disk footprint.
+const (
+	DefaultLogMaxSize = ByteSize(50 * 1024 * 1024)
+	DefaultLogBackups = 10
+	// MaxLogBackups bounds the rename chain one rotation walks.
+	MaxLogBackups = 1000
+)
+
+// IsLogFile reports whether a [log] destination names a file, as
+// opposed to a keyword ("inherit", "stdout") or the unset value.
+func IsLogFile(spec string) bool {
+	return spec != "" && spec != LogInherit && spec != LogStdout
+}
+
+// Logging is a service's [log] table. The rotation settings are
+// pointers so "unset" (inherit the [log] defaults from zpinit.toml)
+// differs from an explicit zero: max_size = 0 and max_age = 0 turn
+// that trigger off, backups = 0 truncates without keeping a copy,
+// compress = false overrides a global true. Load fills all four in.
 type Logging struct {
-	Stdout string `toml:"stdout"`
-	Stderr string `toml:"stderr"`
+	Stdout   string    `toml:"stdout"`
+	Stderr   string    `toml:"stderr"`
+	MaxSize  *ByteSize `toml:"max_size"`
+	MaxAge   *Duration `toml:"max_age"`
+	Backups  *int      `toml:"backups"`
+	Compress *bool     `toml:"compress"`
+}
+
+// RotateAge is the time since the last rotation after which a file
+// destination is rotated regardless of size; 0 means never.
+func (l Logging) RotateAge() time.Duration {
+	if l.MaxAge == nil {
+		return 0
+	}
+	return l.MaxAge.Std()
+}
+
+// RotateCompress reports whether rotated copies are gzipped.
+func (l Logging) RotateCompress() bool {
+	return l.Compress != nil && *l.Compress
+}
+
+// RotateSize is the size above which a file destination is rotated;
+// 0 means never.
+func (l Logging) RotateSize() uint64 {
+	if l.MaxSize == nil {
+		return DefaultLogMaxSize.Bytes()
+	}
+	return l.MaxSize.Bytes()
+}
+
+// RotateBackups is how many rotated copies (path.1 .. path.N) are kept.
+func (l Logging) RotateBackups() int {
+	if l.Backups == nil {
+		return DefaultLogBackups
+	}
+	return *l.Backups
+}
+
+// LogDefaults is the [log] section of zpinit.toml: where services
+// that do not set their own [log] destinations write, and the
+// rotation limits every file destination gets unless the service
+// overrides them. With Dir empty an unset destination stays "inherit".
+type LogDefaults struct {
+	// Dir, when set, gives every service a default log file:
+	// <dir>/<name>.log for stdout and <dir>/<name>.err.log for stderr.
+	Dir string `toml:"dir"`
+	// Stderr may be "stdout" to make stderr follow stdout by default.
+	Stderr   string    `toml:"stderr"`
+	MaxSize  *ByteSize `toml:"max_size"`
+	MaxAge   *Duration `toml:"max_age"`
+	Backups  *int      `toml:"backups"`
+	Compress *bool     `toml:"compress"`
 }
 
 type Ready struct {

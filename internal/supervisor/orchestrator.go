@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/0ploy/zpinit/internal/config"
+	"github.com/0ploy/zpinit/internal/logrotate"
 	"github.com/0ploy/zpinit/internal/reaper"
 	"github.com/0ploy/zpinit/internal/resources"
 	"github.com/0ploy/zpinit/internal/service"
@@ -869,6 +870,33 @@ func (o *Orchestrator) snapshotRunners() []*Runner {
 	defer o.mu.RUnlock()
 	out := make([]*Runner, len(o.runners))
 	copy(out, o.runners)
+	return out
+}
+
+// LogTargets lists the log files the registered runners write to,
+// with their rotation limits, for the rotation loop. Paths are the
+// per-replica expanded ones and are deduplicated: replicas share a
+// file by default and a service may point both streams at one path.
+// On a conflict the first runner in filename order sets the limits.
+func (o *Orchestrator) LogTargets() []logrotate.Target {
+	var out []logrotate.Target
+	seen := make(map[string]bool)
+	for _, r := range o.snapshotRunners() {
+		l := r.Cfg().Log
+		for _, p := range []string{l.Stdout, l.Stderr} {
+			if !config.IsLogFile(p) || seen[p] {
+				continue
+			}
+			seen[p] = true
+			out = append(out, logrotate.Target{
+				Path:     p,
+				MaxSize:  l.RotateSize(),
+				MaxAge:   l.RotateAge(),
+				Backups:  l.RotateBackups(),
+				Compress: l.RotateCompress(),
+			})
+		}
+	}
 	return out
 }
 
