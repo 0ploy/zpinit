@@ -16,7 +16,7 @@ import (
 // The rest of this suite runs zpinit as an ordinary process, which
 // cannot observe what only exists for PID 1. These tests run the real
 // binary as PID 1 in a throwaway container. They need a docker CLI with
-// a reachable daemon and skip otherwise: the dev container has none,
+// a reachable daemon and skip otherwise: the zdev sandbox has none,
 // the ubuntu CI runner does.
 
 // pid1Container starts zpinit as PID 1 of an alpine container with the

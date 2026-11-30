@@ -42,21 +42,6 @@ updates:
     commit-message:
       prefix: "deps"
 
-  # Devcontainer base image (digest-pinned golang:1.26-bookworm). The
-  # gh release pulled in the same Dockerfile is an ARG, not a FROM, and
-  # is bumped by hand.
-  - package-ecosystem: docker
-    directory: /.devcontainer
-    schedule:
-      interval: weekly
-      day: monday
-      time: "06:00"
-      timezone: Europe/Berlin
-    cooldown:
-      default-days: 7
-    commit-message:
-      prefix: "devcontainer"
-
   # Release image base (digest-pinned alpine in /Dockerfile).
   - package-ecosystem: docker
     directory: /

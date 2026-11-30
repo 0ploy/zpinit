@@ -1,0 +1,20 @@
+# Linux dev sandbox for zpinit. No app to serve: the container only
+# holds the Go toolchain, so `zdev claude` (and `zdev exec app ...`)
+# can run the Linux-only tests, -race and the integration suite.
+# See docs/development.md, "Linux dev environment (zdev)".
+name: zpinit
+
+services:
+  app:
+    image: golang:1.26        # Debian: bash, git, gcc for -race
+    command: sleep infinity
+    working_dir: /src
+    volumes:
+      - ${PROJECTPATH}:/src
+      - gomodcache:/go/pkg/mod
+      - gocache:/root/.cache/go-build
+
+mutagen:
+  ignore:
+    - bin
+    - cover

@@ -53,7 +53,7 @@ Coverage is reported (job summary + artifact), not gated: a threshold
 would only invite padding tests.
 
 Dependabot (`.github/dependabot.yml`) opens weekly PRs for the SHA-
-pinned Actions, `go.mod`, and the devcontainer base image digest. Every
+pinned Actions, `go.mod`, and the release image's base digest. Every
 release is held back 7 days (`cooldown`) before it is proposed, so a
 release yanked or hotfixed within a week never lands here; security
 updates skip the cooldown.
@@ -134,17 +134,27 @@ tree into a Go image instead:
 docker run --rm -v "$PWD":/src -w /src golang:1.26 go test -race ./...
 ```
 
-## Dev container
+## Linux dev environment (zdev)
 
-`.devcontainer/` holds a Compose-based dev container (Go 1.26 on Debian,
-`gh`, Claude Code). Its main value is that it IS Linux: `make integration`
-and the `//go:build linux` tests run there directly, with `-race`, the
-same way CI runs them. It has no docker daemon, so
-the tests that run zpinit as a real PID 1 in a container
+`.zdev/config.yaml` defines one service, `app`: the `golang:1.26`
+image with the repo synced to `/src` and the module and build caches
+in named volumes. It runs no server; its value is that it IS Linux, so
+`make integration` and the `//go:build linux` tests run there
+directly, with `-race`, the same way CI runs them.
+
+```sh
+zdev start                    # container + file sync
+zdev exec app make test-race  # any make target, from the Mac
+zdev agent setup              # once: Claude Code for the image, login, token
+zdev claude                   # Claude Code in a sandbox of the app image
+```
+
+Neither the service nor the agent sandbox has a docker daemon, so the
+tests that run zpinit as a real PID 1 in a container
 (`TestPID1InContainer`, and `TestContainerModeAsPID1` /
 `TestContainerModeSupervisePID1SurvivesSignals` in `init_test.go`)
-skip there and run on the ubuntu CI runner. Setup (GitHub token, git identity, caches, what
-needs a rebuild) is in `.devcontainer/README.md`.
+skip there and run on the ubuntu CI runner. Per-developer overrides go
+in `.zdev/local/config.yaml` (gitignored).
 
 ## Project notes for agents
 
