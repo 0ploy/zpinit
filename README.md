@@ -367,6 +367,7 @@ zpctl signal NAME[/N] HUP     # arbitrary signal (lower-level than reload)
 zpctl pid [NAME[/N]]          # zpinit's PID, or a service replica's
 zpctl ready [NAME[/N]...]     # exit 0 iff selected services are Running and [ready] passed
 zpctl resolve NAME            # source TOML path + enabled state, as JSON
+zpctl cat NAME...             # the service's source TOML file, as it is on disk
 zpctl tail [--follow|-f] NAME[/N] # last 8KB; --follow streams new lines (Ctrl-C to stop)
 zpctl update [NAME...]        # apply config changes (= SIGHUP); NAME = scoped to those services
 zpctl reread                  # dry-run config diff
@@ -409,6 +410,12 @@ is parked with the `.disabled` convention (the running config only
 knows enabled services), so a provisioning tool can locate the TOML
 without reimplementing zpinit's name resolution. Output is one JSON
 line: `{"name","path","enabled"}`.
+
+`zpctl cat NAME...` prints that file itself, preceded by a `# PATH`
+line (`systemctl cat` style; a parked file is marked `(disabled)`).
+It shows the file as it is on disk now, which is not necessarily what
+the running service was started from: `zpctl reread` tells you whether
+the two differ.
 
 `zpctl update NAME [NAME...]` applies only the named services'
 add/remove/restart actions instead of the whole-directory diff, so

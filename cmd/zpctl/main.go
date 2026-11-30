@@ -226,6 +226,7 @@ Common commands:
   pid [NAME[/N]]          PID of zpinit or a service replica
   ready [NAME[/N]...]     exit 0 iff selected services are Running and [ready] passed
   resolve NAME            print the service's source TOML path + enabled state (JSON)
+  cat NAME...             print the service's source TOML file (as on disk)
   tail [--follow|-f] NAME[/N]
                           dump file-logged stdout (last 8KB); --follow streams new lines
   update [NAME...]        apply config changes (= SIGHUP); with NAME(s), apply only

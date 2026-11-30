@@ -243,6 +243,10 @@ stop_timeout = "1s"
 		if code != 0 || !strings.Contains(out, "30_gamma.toml") {
 			t.Errorf("resolve gamma exit %d:\n%s", code, out)
 		}
+		out, code = zpctl("cat", "gamma")
+		if code != 0 || !strings.Contains(out, "30_gamma.toml") || !strings.Contains(out, `"sleep 30"`) {
+			t.Errorf("cat gamma exit %d:\n%s", code, out)
+		}
 		// Scoped update: change gamma and alpha on disk, apply only
 		// gamma; alpha keeps its PID.
 		writeFile(t, gamma, `
@@ -309,7 +313,7 @@ stop_timeout = "1s"
 	})
 
 	t.Run("error codes", func(t *testing.T) {
-		for _, verb := range [][]string{{"status", "nope"}, {"pid", "nope"}, {"signal", "nope", "HUP"}, {"resolve", "nope"}, {"tail", "nope"}} {
+		for _, verb := range [][]string{{"status", "nope"}, {"pid", "nope"}, {"signal", "nope", "HUP"}, {"resolve", "nope"}, {"cat", "nope"}, {"tail", "nope"}} {
 			if out, code := zpctl(verb...); code != 3 {
 				t.Errorf("%v exit %d, want 3 (unknown service):\n%s", verb, code, out)
 			}

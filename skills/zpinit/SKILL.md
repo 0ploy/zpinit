@@ -238,6 +238,7 @@ zpctl status [--verbose] [--json]   # states, per replica
 zpctl start|stop|restart NAME | all # --wait blocks until ready
                                     # none of these ever end the container
 zpctl reload NAME                   # in-place: reload_signal/_command, else stop+start
+zpctl cat NAME...                   # service's source TOML file, as on disk
 zpctl tail [-f] NAME                # last 8KB of a service log; -f streams
 zpctl reread                        # dry-run config diff
 zpctl update [NAME...]              # apply config changes (same as SIGHUP)

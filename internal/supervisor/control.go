@@ -367,6 +367,8 @@ func (s *ControlServer) dispatch(ctx context.Context, req *ctlproto.Request) *ct
 		return s.cmdUpdate(ctx, req.Args)
 	case "resolve":
 		return s.cmdResolve(req.Args)
+	case "cat":
+		return s.cmdCat(req.Args)
 	case "reload":
 		// Dual-purpose for backwards compatibility: `reload` with no
 		// args remains an alias for `update` (config re-read), the
@@ -880,6 +882,7 @@ func (s *ControlServer) cmdHelp() *ctlproto.Response {
 		"restart [--wait] NAME[/N]... stop then start; --wait blocks until ready",
 		"pid [NAME[/N]]        PID of zpinit (no arg) or service replica",
 		"resolve NAME          print service's source TOML path + enabled state (JSON)",
+		"cat NAME...           print service's source TOML file as it is on disk",
 		"update [NAME...]      reload config and apply (= SIGHUP); NAME = scoped",
 		"reload                with no args: alias for update",
 		"reload NAME[/N]...    in-place reload (reload_signal/_command or full restart)",

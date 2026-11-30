@@ -73,6 +73,11 @@ identically: CR and LF become spaces, and a lone `.` is prefixed
 with a space (the line-based protocol uses `.` as a body
 terminator).
 
+`zpctl cat` returns service files verbatim through the same path,
+including any `[env]` values in them. That discloses nothing new: the
+socket only accepts peers running as the daemon's UID, which can read
+the files directly.
+
 Without this, a service that writes a crafted log line could split a
 single field across frames or end the response body early at the
 client. The streaming path inherits the same guarantee because it

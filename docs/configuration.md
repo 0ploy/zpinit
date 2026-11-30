@@ -76,6 +76,17 @@ services). A provisioning tool uses it to locate a service's TOML
 without reimplementing the prefix-stripping / `name=` override / skip
 rules above.
 
+`zpctl cat NAME...` prints the file a name resolves to, each one under
+a `# PATH` header line (with ` (disabled)` appended for a parked file).
+It reads `services/` fresh as well, so it works for disabled services
+and for a file that was skipped over a parse error. The output is the
+file as it is on disk now; after an edit that has not been applied with
+`zpctl update`, the running service still uses the old content, and
+`zpctl reread` lists the pending change. A name that resolves to more
+than one file (a live `foo.toml` beside a stale `foo.toml.disabled`)
+prints every match. `cat` takes service names only: replicas share one
+file, so `NAME/N` is rejected.
+
 ## `zpinit.toml` (globals)
 
 Every key is optional. Defaults shown.
