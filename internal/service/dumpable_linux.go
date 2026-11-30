@@ -30,8 +30,12 @@ func isDumpable() bool {
 // depending on its services.
 //
 // The flag is per address space, not per thread, so this can run on any
-// thread, and two concurrent starts cannot leave it cleared: each one
-// restores after its own child is past the switch.
+// thread. It must not run while ANOTHER child is between its uid switch
+// and its exec, though: that child has the new identity and still
+// shares zpinit's memory, and the cleared flag is the only thing that
+// keeps a process of the same uid from attaching to it (ptrace,
+// /proc/<pid>/mem) and writing into PID 1. Start serializes the spawn
+// and the restore for that reason; don't call this from anywhere else.
 func restoreDumpable() {
 	if !dumpableAtStart {
 		return

@@ -196,7 +196,11 @@ than moving a tag that is already pulled.
   `service.Start`, never `cmd.Start`. Go spawns vfork-style, so the
   child's uid switch runs in zpinit's address space and leaves PID 1
   non-dumpable (`/proc/1/environ` unreadable to container root, facter
-  warns); `service.Start` restores the flag.
+  warns); `service.Start` restores the flag. Spawn and restore stay
+  under one lock (`startMu`): a restore that lands while another child
+  is switched but not yet exec'd makes that child, which still shares
+  PID 1's memory, attachable by its own uid. Never restore the flag
+  from anywhere else.
 
 - `ZPINIT_ENV_FILE` is an internal/test override for the env-file path.
   Production always reads `/run/zpinit/env`. Don't expose it in
