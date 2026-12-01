@@ -113,6 +113,13 @@
   values; a `reload_signal` or `reload_command` still runs, since that
   is not a restart.
 
+- **Log compression could be steered at another file.** With
+  `compress = true` and a log directory writable by the service's
+  user, that user could plant a link at the temporary name
+  `<path>.1.gz.tmp` and have zpinit change another file's timestamps
+  or, on a host without `fs.protected_hardlinks`, overwrite it. The
+  temporary file is now always created fresh and never followed.
+
 ## v0.10.0
 
 ### Added

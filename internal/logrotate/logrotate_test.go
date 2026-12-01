@@ -293,3 +293,54 @@ func TestMaxAgeSurvivesRestartViaBackupMtime(t *testing.T) {
 		t.Fatalf("rotated=%v err=%v, want none", rotated, err)
 	}
 }
+
+// The temporary gzip file is created fresh. Whatever sits at its name
+// (a leftover from a killed compression, or a hard link planted by a
+// service user who can write to the log directory) is unlinked, never
+// written through.
+func TestCompressDoesNotWriteThroughPlantedTemp(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "svc.log")
+	victim := filepath.Join(dir, "victim")
+	if err := os.WriteFile(victim, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(victim, p+".1.gz.tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rotated, err := New().Check(Target{Path: p, MaxSize: 1, Backups: 1, Compress: true}); !rotated || err != nil {
+		t.Fatalf("rotated=%v err=%v", rotated, err)
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "keep me" {
+		t.Fatalf("the hard-linked file was written through: %q", got)
+	}
+	if got := gunzip(t, p+".1.gz"); got != "payload" {
+		t.Fatalf(".1.gz = %q", got)
+	}
+}
+
+// The age trigger dates the live file by the newest backup's mtime, so
+// compression has to carry it over.
+func TestCompressKeepsMtime(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "svc.log.1")
+	if err := os.WriteFile(p, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(p, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := compress(p); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(p + ".gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.ModTime().Equal(old) {
+		t.Fatalf("mtime = %v, want %v", st.ModTime(), old)
+	}
+}
