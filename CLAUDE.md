@@ -197,10 +197,11 @@ than moving a tag that is already pulled.
   start after entrypoint.d returns. A concurrent `wait4(-1)` steals
   the scripts' exit codes.
 
-- A child that may carry `SysProcAttr.Credential` is started with
-  `service.Start`, never `cmd.Start`. Go spawns vfork-style, so the
-  child's uid switch runs in zpinit's address space and leaves PID 1
-  non-dumpable (`/proc/1/environ` unreadable to container root, facter
+- A child that may carry `SysProcAttr.Credential` (services, their
+  `reload_command` and `[ready]` probe, the wrap CMD, exec sessions)
+  is started with `service.Start`, never `cmd.Start`. Go spawns
+  vfork-style, so the child's uid switch runs in zpinit's address
+  space and leaves PID 1 non-dumpable (`/proc/1/environ` unreadable to container root, facter
   warns); `service.Start` restores the flag. Spawn and restore stay
   under one lock (`startMu`): a restore that lands while another child
   is switched but not yet exec'd makes that child, which still shares

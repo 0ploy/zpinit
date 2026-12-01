@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -265,7 +266,7 @@ func TestSpawn_LogParentDirCreated(t *testing.T) {
 }
 
 func TestServiceCredential_NoUser(t *testing.T) {
-	cred, err := serviceCredential("", "")
+	cred, err := Credential("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +277,7 @@ func TestServiceCredential_NoUser(t *testing.T) {
 
 func TestServiceCredential_NumericUid(t *testing.T) {
 	uid := strconv.Itoa(os.Getuid())
-	cred, err := serviceCredential(uid, "")
+	cred, err := Credential(uid, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,14 +296,14 @@ func TestServiceCredential_NumericUid(t *testing.T) {
 // sessions: a numeric uid with no passwd entry is allowed (gid 0, or
 // the explicit group), as under container runtimes.
 func TestServiceCredential_MatchesResolveIdentity(t *testing.T) {
-	cred, err := serviceCredential("4242424", "")
+	cred, err := Credential("4242424", "")
 	if err != nil {
 		t.Fatalf("numeric uid without passwd: %v", err)
 	}
 	if cred.Uid != 4242424 || cred.Gid != 0 {
 		t.Errorf("cred = %+v, want uid 4242424 gid 0", cred)
 	}
-	cred, err = serviceCredential("4242424", "777")
+	cred, err = Credential("4242424", "777")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +311,7 @@ func TestServiceCredential_MatchesResolveIdentity(t *testing.T) {
 		t.Errorf("cred = %+v, want uid 4242424 gid 777", cred)
 	}
 	for _, spec := range []string{"root", "0"} {
-		got, err := serviceCredential(spec, "")
+		got, err := Credential(spec, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -326,8 +327,8 @@ func TestServiceCredential_MatchesResolveIdentity(t *testing.T) {
 
 func TestServiceCredential_Errors(t *testing.T) {
 	for _, c := range [][2]string{{"nonexistent_user_zzz", ""}, {"0", "nonexistent_group_zzz"}, {"app:grp", ""}} {
-		if _, err := serviceCredential(c[0], c[1]); err == nil {
-			t.Errorf("serviceCredential(%q, %q): expected error", c[0], c[1])
+		if _, err := Credential(c[0], c[1]); err == nil {
+			t.Errorf("Credential(%q, %q): expected error", c[0], c[1])
 		}
 	}
 }
@@ -396,5 +397,45 @@ func TestSpawn_StderrFollowsStdout(t *testing.T) {
 	}
 	if string(body) != "one\ntwo\nthree\n" {
 		t.Errorf("log content = %q", string(body))
+	}
+}
+
+// A reload_command runs where the service runs: a relative path in it
+// must resolve against the service's cwd, not zpinit's.
+func TestSpawnOneShot_RunsInServiceCwd(t *testing.T) {
+	r, log := setup(t)
+
+	dir := t.TempDir()
+	svc := config.Service{Name: "test", Cwd: dir}
+	_, exit, err := SpawnOneShot("test", svc, []string{"/bin/sh", "-c", "echo ran > marker"}, os.Environ(), r, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case info := <-exit:
+		if info.ExitCode != 0 {
+			t.Fatalf("exit code = %d", info.ExitCode)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "marker")); err != nil {
+		t.Errorf("marker not written in the service's cwd: %v", err)
+	}
+}
+
+// An unresolvable user fails the one-shot instead of running it as
+// zpinit.
+func TestSpawnOneShot_UnknownUserIsRefused(t *testing.T) {
+	r, log := setup(t)
+
+	dir := t.TempDir()
+	svc := config.Service{Name: "test", Cwd: dir, User: "zpinit-no-such-user"}
+	_, _, err := SpawnOneShot("test", svc, []string{"/bin/sh", "-c", "echo ran > marker"}, os.Environ(), r, log)
+	if err == nil || !strings.Contains(err.Error(), "credentials") {
+		t.Fatalf("err = %v, want a credentials error", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "marker")); err == nil {
+		t.Error("the command ran despite the unresolvable user")
 	}
 }
