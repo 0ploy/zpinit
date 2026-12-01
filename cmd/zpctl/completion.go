@@ -31,12 +31,15 @@ const bashCompletion = `# bash completion for zpctl.
 # Load it in the current shell:   source <(zpctl completion bash)
 # For every shell, put that line into /etc/bash.bashrc (or ~/.bashrc).
 _zpctl() {
-    local cur=${COMP_WORDS[COMP_CWORD]} out
+    local out
     COMPREPLY=()
     out=$("$1" __complete "${COMP_WORDS[@]:1:COMP_CWORD}" 2>/dev/null) || return 0
     if [[ $out == "` + completeFiles + `" ]]; then
-        compopt -o filenames 2>/dev/null
-        mapfile -t COMPREPLY < <(compgen -f -- "$cur")
+        # No candidates plus this option: readline completes the file
+        # name itself (~, quotes and escaped spaces included). Set here
+        # and not on the 'complete' line, so that it only applies where
+        # a file is wanted.
+        compopt -o default
         return 0
     fi
     [[ -n $out ]] && mapfile -t COMPREPLY <<<"$out"
@@ -70,7 +73,7 @@ type argKind int
 const (
 	argNone    argKind = iota
 	argTargets         // any number of NAME or NAME/N, or 'all' alone
-	argTarget          // one NAME or NAME/N
+	argTarget          // one process: NAME, or NAME/N of a replicated service
 	argNames           // any number of service names
 	argName            // one service name
 	argSignal          // NAME[/N], then a signal
@@ -85,6 +88,12 @@ type verbSpec struct {
 
 // verbSpecs says what follows each command. TestCompletionCoversHelp
 // fails when a command is in the help and not here.
+//
+// Every name offered comes from `status`, that is from the services
+// zpinit has loaded. cat, resolve and update read the files on disk and
+// so also take names completion cannot know: a .disabled service, or a
+// file added since the last update. Those have to be typed; a daemon
+// verb only to list them is not worth it.
 var verbSpecs = map[string]verbSpec{
 	"start":      {flags: []string{"--wait"}, args: argTargets},
 	"stop":       {args: argTargets},
@@ -150,8 +159,12 @@ func completeWords(words []string, services func(socket string) []serviceRow) (c
 		words = []string{""}
 	}
 	cur := words[len(words)-1]
+	// bash splits `--color=auto` into three words at the '=', and on
+	// `--color=<Tab>` the '=' itself is the word under the cursor.
+	if cur == "=" {
+		cur = ""
+	}
 
-	// bash splits `--color=auto` into three words at the '='.
 	var prev []string
 	for _, w := range words[:len(words)-1] {
 		if w != "=" {
@@ -225,6 +238,16 @@ func completeWords(words []string, services func(socket string) []serviceRow) (c
 		}
 		return out
 	}
+	// pid and tail act on one process: zpinit turns the bare name of a
+	// service with several replicas down ("specify which one"), so
+	// only its NAME/N forms are offered.
+	single := func() []string {
+		var out []string
+		for _, r := range services(socket) {
+			out = append(out, r.Name)
+		}
+		return out
+	}
 
 	switch spec.args {
 	case argFile:
@@ -242,7 +265,7 @@ func completeWords(words []string, services func(socket string) []serviceRow) (c
 		}
 	case argTarget:
 		if len(args) == 0 {
-			return matching(names(true), cur), false
+			return matching(single(), cur), false
 		}
 	case argName:
 		if len(args) == 0 {

@@ -11,12 +11,12 @@ COPY zpctl-linux-${TARGETARCH} /usr/local/bin/zpctl
 # them only if you're using the image directly. If you only need the
 # binaries (`COPY --from=ghcr.io/0ploy/zpinit /usr/local/bin/zpinit …`)
 # you never pay for them — the COPY --from sees just the two binaries.
+#
+# The last line gives the playground shell Tab completion for zpctl:
+# Alpine's bash sources every /etc/bash/*.sh from interactive shells.
 RUN apk add --no-cache bash curl \
- && chmod +x /usr/local/bin/zpinit /usr/local/bin/zpctl
-
-# Tab completion for zpctl in the playground shell. Alpine's bash
-# sources every /etc/bash/*.sh from interactive shells.
-RUN zpctl completion bash > /etc/bash/zpctl-completion.sh
+ && chmod +x /usr/local/bin/zpinit /usr/local/bin/zpctl \
+ && zpctl completion bash > /etc/bash/zpctl-completion.sh
 
 # Doubles as a binary-delivery layer (`COPY --from=ghcr.io/0ploy/zpinit`)
 # and a playground image: `docker run -it ghcr.io/0ploy/zpinit` starts

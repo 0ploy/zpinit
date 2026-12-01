@@ -38,7 +38,12 @@ func TestCompleteWords(t *testing.T) {
 		{name: "options before the command", words: []string{"-"}, want: []string{"--color", "--help", "--socket", "--version"}},
 		{name: "socket value is a file", words: []string{"--socket", ""}, files: true},
 		{name: "color value", words: []string{"--color", "a"}, want: []string{"always", "auto"}},
-		{name: "color value as bash splits --color=", words: []string{"--color", "=", ""}, want: []string{"always", "auto", "never"}},
+		// bash splits at '=': on `--color=<Tab>` the '=' is the word
+		// under the cursor, on `--color=al<Tab>` a word of its own.
+		{name: "--color=<Tab>", words: []string{"--color", "="}, want: []string{"always", "auto", "never"}},
+		{name: "--color=al<Tab>", words: []string{"--color", "=", "al"}, want: []string{"always"}},
+		{name: "--socket=<Tab>", words: []string{"--socket", "="}, files: true},
+		{name: "--color=<Tab> after the command", words: []string{"status", "--color", "="}, want: []string{"always", "auto", "never"}},
 		{name: "command after options", words: []string{"--socket", "/tmp/s", "--color", "never", "up"}, want: []string{"update", "upgrade"}},
 
 		{name: "targets with replicas and all", words: []string{"restart", ""},
@@ -55,7 +60,10 @@ func TestCompleteWords(t *testing.T) {
 		{name: "tail flags", words: []string{"tail", "nginx", "-"}, want: []string{"--color", "--follow", "-f"}},
 		{name: "color value after the command", words: []string{"status", "--color", ""}, want: []string{"always", "auto", "never"}},
 
-		{name: "one target only", words: []string{"pid", ""}, want: []string{"nginx", "web", "worker", "worker/0", "worker/1"}},
+		// pid and tail are turned down for the bare name of a service
+		// with several replicas.
+		{name: "one process: replicas only as NAME/N", words: []string{"pid", ""}, want: []string{"nginx", "web", "worker/0", "worker/1"}},
+		{name: "one process: prefix of a replicated service", words: []string{"tail", "w"}, want: []string{"web", "worker/0", "worker/1"}},
 		{name: "one target only, second is nothing", words: []string{"tail", "nginx", ""}},
 		{name: "config verbs take service names, no replicas", words: []string{"cat", ""}, want: []string{"nginx", "web", "worker"}},
 		{name: "update names minus typed", words: []string{"update", "web", ""}, want: []string{"nginx", "worker"}},
@@ -287,7 +295,7 @@ func TestRunCompletion(t *testing.T) {
 		t.Errorf("bash: exit %d, want 0", code)
 	}
 	script := out.String()
-	for _, want := range []string{"complete -F _zpctl zpctl", `"$1" __complete`, completeFiles} {
+	for _, want := range []string{"complete -F _zpctl zpctl", `"$1" __complete`, completeFiles, "compopt -o default"} {
 		if !strings.Contains(script, want) {
 			t.Errorf("script does not contain %q", want)
 		}
