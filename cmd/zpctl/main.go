@@ -19,9 +19,11 @@ func main() {
 	var (
 		showVersion bool
 		socket      string
+		colorMode   string
 	)
 	flag.BoolVar(&showVersion, "version", false, "print version and exit")
 	flag.StringVar(&socket, "socket", "", "control socket `path` (default $ZPINIT_SOCKET or "+defaultSocket+")")
+	flag.StringVar(&colorMode, "color", "auto", "colour the output: `when` is auto, always or never")
 	flag.Usage = usage
 	flag.Parse()
 
@@ -47,6 +49,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	if !validColorMode(colorMode) {
+		errorf("--color %q: want auto, always or never", colorMode)
+		os.Exit(ctlproto.CodeFailed)
+	}
+	// Decided per stream: `zpctl status | grep RUNNING` pipes stdout
+	// but still has a terminal on stderr.
+	stdoutColor := colorEnabled(colorMode, isTerminal(os.Stdout), os.Getenv)
+	stderrColor = colorEnabled(colorMode, isTerminal(os.Stderr), os.Getenv)
+
 	// Local short-circuit: `zpctl help` (and -h / --help) prints local
 	// usage without dialing the socket, so it works in containers where
 	// zpinit isn't running yet (e.g. interactive debug shells, image
@@ -65,7 +76,7 @@ func main() {
 	// malformed target fails locally without a socket round-trip.
 	translated, err := translateTargets(args[1:])
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "zpctl: %v\n", err)
+		errorf("%v", err)
 		os.Exit(ctlproto.CodeUnknownService)
 	}
 	args = append(args[:1], translated...)
@@ -77,14 +88,14 @@ func main() {
 	// whitespace, so reject locally with a clear message.
 	for _, a := range args {
 		if strings.ContainsAny(a, " \t\r\n") {
-			fmt.Fprintf(os.Stderr, "zpctl: argument %q contains whitespace; not representable on the wire\n", a)
+			errorf("argument %q contains whitespace; not representable on the wire", a)
 			os.Exit(ctlproto.CodeFailed)
 		}
 	}
 
 	conn, err := net.DialTimeout("unix", socket, 5*time.Second)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "zpctl: connect %s: %v\n", socket, err)
+		errorf("connect %s: %v", socket, err)
 		os.Exit(ctlproto.CodeUnreachable)
 	}
 	defer conn.Close()
@@ -102,7 +113,7 @@ func main() {
 
 	pc := ctlproto.NewConn(conn)
 	if err := pc.WriteRequest(&ctlproto.Request{Verb: args[0], Args: args[1:]}); err != nil {
-		fmt.Fprintf(os.Stderr, "zpctl: send: %v\n", err)
+		errorf("send: %v", err)
 		os.Exit(ctlproto.CodeUnreachable)
 	}
 
@@ -112,14 +123,18 @@ func main() {
 	}
 	resp, err := pc.ReadResponse()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "zpctl: read response: %v\n", err)
+		errorf("read response: %v", err)
 		os.Exit(ctlproto.CodeUnreachable)
 	}
+	statusColor := stdoutColor && wantsStatusColor(args)
 	for _, line := range resp.Body {
+		if statusColor {
+			line = colorizeStatusLine(line)
+		}
 		fmt.Println(line)
 	}
 	if resp.Code != 0 {
-		fmt.Fprintf(os.Stderr, "zpctl: %s\n", resp.Msg)
+		errorf("%s", resp.Msg)
 		os.Exit(resp.Code)
 	}
 	// Suppress the trivial "ok" status line; print anything else.
@@ -175,11 +190,11 @@ func runStreamingClient(conn net.Conn, pc *ctlproto.Conn) {
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	code, msg, err := pc.ReadStatusLine()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "zpctl: read status: %v\n", err)
+		errorf("read status: %v", err)
 		os.Exit(ctlproto.CodeUnreachable)
 	}
 	if code != 0 {
-		fmt.Fprintf(os.Stderr, "zpctl: %s\n", msg)
+		errorf("%s", msg)
 		// Drain any body the server may emit before its terminator
 		// so we don't leave bytes on the wire.
 		for {
@@ -199,7 +214,7 @@ func runStreamingClient(conn net.Conn, pc *ctlproto.Conn) {
 		if rerr != nil {
 			// io.EOF without a terminator (server closed mid-stream)
 			// is reported as an unclean shutdown so CI loops notice.
-			fmt.Fprintf(os.Stderr, "zpctl: stream ended: %v\n", rerr)
+			errorf("stream ended: %v", rerr)
 			os.Exit(ctlproto.CodeUnreachable)
 		}
 		if done {
@@ -210,7 +225,7 @@ func runStreamingClient(conn net.Conn, pc *ctlproto.Conn) {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `usage: zpctl [--socket PATH] COMMAND [ARGS...]
+	fmt.Fprintf(os.Stderr, `usage: zpctl [--socket PATH] [--color WHEN] COMMAND [ARGS...]
 
 Commands match supervisorctl naming where possible.
 
@@ -244,6 +259,10 @@ supervisord group:process targets are also accepted: NAME:* (and
 NAME:NAME) select every replica, and NAME:NAME_N selects replica N.
 
 Socket resolution: --socket PATH, else $ZPINIT_SOCKET, else %s.
+
+Colour: --color auto|always|never, before COMMAND. auto (the default)
+colours the status state column and error messages on a terminal only,
+and not at all with NO_COLOR set or TERM=dumb.
 
 Exit codes: 0 ok, 1 operation failed, 2 daemon unreachable,
 3 unknown service.

@@ -226,6 +226,19 @@ operator stopped it (`zpctl stop`, or the stop half of a restart).
 restart it — normal for `restart = "never"` one-off workers. `FATAL`
 means the crash budget was exhausted.
 
+## Captured `zpctl` output contains `^[[32m` or `\x1b[...m`
+
+**Symptom.** A CI log or a file with `zpctl status` output shows escape
+sequences around the state column, or a parser trips over them.
+
+**Why.** `zpctl` colours its output when stdout is a terminal.
+`docker exec -t` (and `kubectl exec -t`) allocate one, so the output
+counts as interactive even though a machine is reading it.
+
+**Fix.** Drop the `-t`, or set `NO_COLOR=1`, or pass
+`zpctl --color=never status`. For a machine consumer, prefer
+`zpctl status --json`, which is never coloured.
+
 ## A replicated service logs everything into one file
 
 **Symptom.** `replicas = 4`, one log file, interleaved output.
