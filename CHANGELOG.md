@@ -46,6 +46,21 @@
   a second start exits with status 1 and a message instead. The lock
   only protects against instances of this version or newer.
 
+- **`zpctl restart`, `update` and `reload` no longer give up after 30
+  seconds.** When a service needed close to 30s or more to stop, or an
+  `update` restarted several services in a row, `zpctl` printed `read
+  response: i/o timeout` and exited 2 ("daemon unreachable") while
+  zpinit went on to finish the operation. These verbs now wait for the
+  daemon's answer, which is bounded by the services' `stop_timeout`.
+
+- **`zpctl tail` could print a block of NUL bytes.** When the log was
+  rotated (truncated) at the moment `tail` read it, the output ended
+  in up to 8 KiB of NULs. `tail` now returns only what it read.
+
+- **`zpctl tail --follow` on a missing or unreadable log file exited
+  0.** The error was printed as if it were log output. It now fails
+  with exit 1, like `tail` without `--follow`.
+
 ## v0.10.0
 
 ### Added

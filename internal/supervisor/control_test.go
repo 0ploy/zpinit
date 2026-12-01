@@ -201,3 +201,42 @@ func TestReadLastBytes_RejectsNonRegular(t *testing.T) {
 		t.Logf("readLastBytes(directory) error: %v", err)
 	}
 }
+
+// The log can shrink between the stat that sizes the read and the read
+// itself (copy-and-truncate rotation). The result must be the bytes
+// that were actually read, not the stat-sized buffer with a NUL tail.
+func TestReadTail_FileShrankAfterStat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	if err := os.WriteFile(path, []byte("aaa\nbbb\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name     string
+		statSize int64 // what the file measured before it was truncated
+		want     string
+	}{
+		// Window starts at 0: everything left in the file comes back.
+		{name: "partly truncated", statSize: 4000, want: "aaa\nbbb\n"},
+		// Window starts past the new end: nothing is left to read.
+		{name: "truncated below the window", statSize: 100_000, want: ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			got, err := readTail(f, c.statSize, 8192)
+			if err != nil {
+				t.Fatalf("readTail: %v", err)
+			}
+			if strings.ContainsRune(got, 0) {
+				t.Errorf("output is NUL-padded: %q", got)
+			}
+			if got != c.want {
+				t.Errorf("readTail = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
