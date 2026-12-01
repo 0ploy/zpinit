@@ -218,21 +218,31 @@ func (u *upgrader) run(ctx context.Context, req supervisor.UpgradeRequest) *ctlp
 		undo()
 		return u.refused("%s was replaced while it was being checked; run the upgrade again", path)
 	}
-	fds := handover.FDs{
-		State:    int(stateFile.Fd()),
-		Rollback: int(self.Fd()),
-		Lock:     instanceLockFD,
-		Reply:    -1,
-		Listener: -1,
+	// Descriptor numbers are taken with RawFD, never with Fd: Fd would
+	// switch the reply connection and the listening socket to blocking
+	// mode, which they keep if the upgrade is called off below.
+	fds := handover.NoFDs()
+	fds.Lock = instanceLockFD
+	if fds.State, err = handover.RawFD(stateFile); err == nil {
+		fds.Rollback, err = handover.RawFD(self)
+	}
+	if err != nil {
+		stateFile.Close()
+		undo()
+		return u.refused("%v", err)
 	}
 	if req.Reply != nil {
-		fds.Reply = int(req.Reply.Fd())
+		if n, err := handover.RawFD(req.Reply); err == nil {
+			fds.Reply = n
+		}
 	}
 	// The listening socket goes along, so the next image has nothing to
 	// bind. Without one (no socket could be bound here) it binds its own.
 	if listener, err := u.listenerFile(); err == nil {
 		defer listener.Close()
-		fds.Listener = int(listener.Fd())
+		if n, err := handover.RawFD(listener); err == nil {
+			fds.Listener = n
+		}
 	}
 	env := upgradeEnviron(os.Environ(), fds, "")
 	u.log.Info("upgrade: switching to the new binary",

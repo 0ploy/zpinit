@@ -23,6 +23,7 @@ package handover
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -153,6 +154,26 @@ type FDs struct {
 	// image adopts it instead of binding a new one, so the socket never
 	// stops accepting and nothing is created on disk during the switch.
 	Listener int
+}
+
+// RawFD returns f's descriptor number without changing anything about
+// the file. os.File.Fd returns the same number but first puts the
+// descriptor into blocking mode, and that mode belongs to the open
+// file, not to the descriptor: for a duplicate of a socket it is the
+// socket's own. A listener switched that way keeps accepting, but an
+// Accept in flight no longer notices Close, so an upgrade that is
+// called off after taking the number would leave the control socket
+// unable to shut down.
+func RawFD(f *os.File) (int, error) {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return -1, err
+	}
+	n := -1
+	if err := rc.Control(func(fd uintptr) { n = int(fd) }); err != nil {
+		return -1, err
+	}
+	return n, nil
 }
 
 // NoFDs is an FDs with every descriptor absent.

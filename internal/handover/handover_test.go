@@ -2,8 +2,12 @@ package handover
 
 import (
 	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -108,5 +112,71 @@ func TestFDs(t *testing.T) {
 		if _, err := ParseFDs(bad); err == nil {
 			t.Errorf("ParseFDs(%q) accepted", bad)
 		}
+	}
+}
+
+func isNonblocking(t *testing.T, fd int) bool {
+	t.Helper()
+	flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFL, 0)
+	if errno != 0 {
+		t.Fatal(errno)
+	}
+	return flags&syscall.O_NONBLOCK != 0
+}
+
+// Taking a listener's descriptor number must leave the listener as it
+// was. os.File.Fd does not: it switches the shared socket to blocking
+// mode, after which Close no longer interrupts an Accept in flight.
+func TestRawFD_LeavesTheSocketNonblocking(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "zpr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	l, err := net.Listen("unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepting := make(chan struct{})
+	accepted := make(chan error, 1)
+	go func() {
+		close(accepting)
+		_, err := l.Accept()
+		accepted <- err
+	}()
+	<-accepting
+	time.Sleep(50 * time.Millisecond) // let Accept park
+
+	f, err := l.(*net.UnixListener).File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd, err := RawFD(f)
+	if err != nil || fd < 3 {
+		t.Fatalf("RawFD = %d, %v", fd, err)
+	}
+	if !isNonblocking(t, fd) {
+		t.Fatal("the listening socket was switched to blocking mode")
+	}
+	f.Close()
+
+	closed := make(chan struct{})
+	go func() { l.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close hangs behind the Accept in flight")
+	}
+	select {
+	case err := <-accepted:
+		if err == nil {
+			t.Error("Accept returned a connection after Close")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the Accept in flight never returned")
+	}
+
+	if _, err := RawFD(f); err == nil {
+		t.Error("RawFD on a closed file returned a number")
 	}
 }
