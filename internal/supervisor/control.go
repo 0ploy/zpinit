@@ -47,7 +47,43 @@ type ControlServer struct {
 	// torn down on shutdown instead of surviving to process exit. Set
 	// once in Listen before any connection goroutine is spawned.
 	listenCtx context.Context
+
+	// upgrade carries out `zpctl upgrade`; nil where an in-place upgrade
+	// is not possible. Set before Listen.
+	upgrade UpgradeFunc
+	// listening is closed once the socket is bound.
+	listening     chan struct{}
+	listeningOnce sync.Once
 }
+
+// UpgradeRequest is one `zpctl upgrade`.
+type UpgradeRequest struct {
+	// Path is the binary to switch to; empty means the path zpinit
+	// itself was started from.
+	Path string
+	// Reply is a duplicate of the client's connection, or nil if it
+	// could not be duplicated. An upgrade that goes through replaces
+	// this process, and the response is then written by the next image
+	// on this descriptor.
+	Reply *os.File
+}
+
+// UpgradeFunc carries out an in-place upgrade. It returns only when the
+// upgrade did not happen (refused, or already up to date): the response
+// is then sent the ordinary way.
+type UpgradeFunc func(ctx context.Context, req UpgradeRequest) *ctlproto.Response
+
+// upgradeBudget bounds one upgrade request: the pre-flight run of the
+// new binary, bringing the supervisor to rest, and the main loop
+// getting round to it behind a reload in progress.
+const upgradeBudget = 90 * time.Second
+
+// SetUpgradeFunc installs the `zpctl upgrade` implementation. Call
+// before Listen.
+func (s *ControlServer) SetUpgradeFunc(fn UpgradeFunc) { s.upgrade = fn }
+
+// Listening is closed once the control socket is bound and accepting.
+func (s *ControlServer) Listening() <-chan struct{} { return s.listening }
 
 // readRequestTimeout caps how long a client may take to send the
 // request line. Bounded so a slow client can't pin a handler
@@ -66,7 +102,7 @@ func NewControlServer(orch *Orchestrator, shutdownFn func(), log *slog.Logger) *
 	if log == nil {
 		log = slog.Default()
 	}
-	return &ControlServer{orch: orch, shutdown: shutdownFn, log: log}
+	return &ControlServer{orch: orch, shutdown: shutdownFn, log: log, listening: make(chan struct{})}
 }
 
 // Listen binds a Unix socket at path (mode 0600) and serves until ctx
@@ -97,6 +133,12 @@ func (s *ControlServer) Listen(ctx context.Context, path string) error {
 		l.Close()
 		return fmt.Errorf("chmod %s: %w", path, err)
 	}
+	s.listeningOnce.Do(func() {
+		// nil for a server built without NewControlServer (tests).
+		if s.listening != nil {
+			close(s.listening)
+		}
+	})
 
 	go func() {
 		<-ctx.Done()
@@ -194,6 +236,11 @@ func (s *ControlServer) handleConn(conn net.Conn) {
 		return
 	}
 
+	if req.Verb == "upgrade" {
+		s.handleUpgrade(conn, pc, req)
+		return
+	}
+
 	deadline := time.Now().Add(s.dispatchBudget(req))
 	_ = conn.SetDeadline(deadline)
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
@@ -201,6 +248,52 @@ func (s *ControlServer) handleConn(conn net.Conn) {
 
 	resp := s.dispatch(ctx, req)
 	_ = pc.WriteResponse(resp)
+}
+
+// handleUpgrade serves `zpctl upgrade [PATH]`. It sits outside dispatch
+// because the response may have to be written by another process: an
+// upgrade that goes through replaces this image mid-request, and the
+// next one answers on the duplicated connection it inherits.
+func (s *ControlServer) handleUpgrade(conn net.Conn, pc *ctlproto.Conn, req *ctlproto.Request) {
+	deadline := time.Now().Add(upgradeBudget)
+	_ = conn.SetDeadline(deadline)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+
+	if s.upgrade == nil {
+		_ = pc.WriteResponse(errResp("upgrade: not available here"))
+		return
+	}
+	if len(req.Args) > 1 {
+		_ = pc.WriteResponse(errResp("usage: upgrade [PATH]"))
+		return
+	}
+	ur := UpgradeRequest{}
+	if len(req.Args) == 1 {
+		ur.Path = req.Args[0]
+	}
+	if uc, ok := conn.(*net.UnixConn); ok {
+		if f, err := uc.File(); err == nil {
+			ur.Reply = f
+			defer f.Close()
+		} else {
+			s.log.Warn("upgrade: could not duplicate the client connection; the outcome will only be in the log", "err", err)
+		}
+	}
+	_ = pc.WriteResponse(s.upgrade(ctx, ur))
+}
+
+// changesState reports whether a verb starts, stops or signals
+// anything. Such verbs are refused while an in-place upgrade holds the
+// supervisor still, and an upgrade does not begin while one is running
+// (see handover.go). shutdown is not listed: it is handed to the main
+// loop, which also runs the upgrade, so the two cannot overlap.
+func changesState(verb string) bool {
+	switch verb {
+	case "start", "stop", "restart", "update", "reload", "signal":
+		return true
+	}
+	return false
 }
 
 // isStreamingRequest reports whether the request takes the
@@ -352,6 +445,12 @@ func (s *ControlServer) dispatchBudget(req *ctlproto.Request) time.Duration {
 }
 
 func (s *ControlServer) dispatch(ctx context.Context, req *ctlproto.Request) *ctlproto.Response {
+	if changesState(req.Verb) {
+		if !s.orch.beginOp() {
+			return errResp(errUpgrading.Error())
+		}
+		defer s.orch.endOp()
+	}
 	switch req.Verb {
 	case "status":
 		return s.cmdStatus(req.Args)
@@ -894,6 +993,7 @@ func (s *ControlServer) cmdHelp() *ctlproto.Response {
 		"tail [--follow] NAME[/N] dump file-logged stdout; --follow streams new lines",
 		"signal NAME[/N] SIG   send arbitrary signal to service's process group",
 		"shutdown              stop every service and exit PID 1 (ends the container)",
+		"upgrade [PATH]        switch zpinit to the binary on disk; services keep running",
 		"help                  this list",
 		"",
 		"NAME refers to a service; for services declared with replicas > 1,",

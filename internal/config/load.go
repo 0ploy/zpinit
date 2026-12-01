@@ -38,8 +38,35 @@ var (
 // that want to permit a missing default config dir (wrap-mode-with-no-config)
 // can detect it via errors.Is and fall back to NewEmpty.
 func Load(dir string) (*Config, error) {
-	cfg := &Config{Dir: dir}
+	src, err := ReadSource(dir)
+	if err != nil {
+		return nil, err
+	}
+	return load(dir, src, true)
+}
 
+// Source is the text of a configuration: zpinit.toml and every service
+// file the loader considers, as read at one moment. Splitting "read the
+// files" from "parse them" lets a caller keep the exact text a Config
+// was parsed from: an in-place upgrade hands it to the next zpinit,
+// which parses it again with its own loader instead of trusting the
+// disk to still say the same thing.
+type Source struct {
+	// HasGlobals is false when there is no zpinit.toml.
+	HasGlobals bool   `json:"has_globals"`
+	Globals    string `json:"globals,omitempty"`
+	// Services maps a service file's basename to its text. Only names
+	// the loader accepts (see serviceFileLoadable) are present.
+	Services map[string]string `json:"services,omitempty"`
+	// Unreadable maps a service file's basename to why it could not be
+	// read. Such a file is skipped like one that fails to parse.
+	Unreadable map[string]string `json:"unreadable,omitempty"`
+}
+
+// ReadSource reads the configuration text under dir without parsing it.
+// Its errors are the directory-level ones Load reports: a missing or
+// non-directory dir, an unreadable zpinit.toml or services directory.
+func ReadSource(dir string) (*Source, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
 		return nil, fmt.Errorf("config dir %q: %w", dir, err)
@@ -48,7 +75,57 @@ func Load(dir string) (*Config, error) {
 		return nil, fmt.Errorf("%q is not a directory", dir)
 	}
 
-	unknown, err := loadGlobals(filepath.Join(dir, globalsFile), &cfg.Globals)
+	src := &Source{}
+	gpath := filepath.Join(dir, globalsFile)
+	switch b, err := os.ReadFile(gpath); {
+	case err == nil:
+		src.HasGlobals, src.Globals = true, string(b)
+	case errors.Is(err, fs.ErrNotExist):
+	default:
+		return nil, fmt.Errorf("read %s: %w", gpath, err)
+	}
+
+	sdir := filepath.Join(dir, servicesDir)
+	entries, err := os.ReadDir(sdir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return src, nil
+		}
+		return nil, fmt.Errorf("read %s: %w", sdir, err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !serviceFileLoadable(e.Name()) {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(sdir, e.Name()))
+		if err != nil {
+			if src.Unreadable == nil {
+				src.Unreadable = map[string]string{}
+			}
+			src.Unreadable[e.Name()] = err.Error()
+			continue
+		}
+		if src.Services == nil {
+			src.Services = map[string]string{}
+		}
+		src.Services[e.Name()] = string(b)
+	}
+	return src, nil
+}
+
+// LoadSource parses and validates a configuration from its text, the
+// way Load does from disk. dir is recorded as the Config's Dir (where a
+// later reload reads from); nothing is read from it. The entrypoint.d
+// check Load makes for --check-config is left out: it looks at the
+// disk, and a Config built from a Source depends on the Source alone.
+func LoadSource(dir string, src *Source) (*Config, error) {
+	return load(dir, src, false)
+}
+
+func load(dir string, src *Source, scanEntrypointDir bool) (*Config, error) {
+	cfg := &Config{Dir: dir}
+
+	unknown, err := loadGlobals(filepath.Join(dir, globalsFile), src, &cfg.Globals)
 	if err != nil {
 		return nil, err
 	}
@@ -58,12 +135,12 @@ func Load(dir string) (*Config, error) {
 	}
 	applyGlobalDefaults(&cfg.Globals)
 
-	if err := loadServices(filepath.Join(dir, servicesDir), cfg); err != nil {
-		return nil, err
-	}
+	loadServices(src, cfg)
 
-	if err := scanEntrypoint(filepath.Join(dir, entrypointDir), cfg); err != nil {
-		return nil, err
+	if scanEntrypointDir {
+		if err := scanEntrypoint(filepath.Join(dir, entrypointDir), cfg); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := validate(cfg); err != nil {
@@ -91,12 +168,12 @@ func NewEmpty(dir string) *Config {
 // not cost the whole container. Service files stay strict (a skipped
 // file takes down one service, and a misspelled `user` must not turn
 // into a service silently running as root).
-func loadGlobals(path string, g *Globals) ([]string, error) {
-	md, err := toml.DecodeFile(path, g)
+func loadGlobals(path string, src *Source, g *Globals) ([]string, error) {
+	if !src.HasGlobals {
+		return nil, nil
+	}
+	md, err := toml.Decode(src.Globals, g)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	var unknown []string
@@ -150,67 +227,69 @@ func applyGlobalDefaults(g *Globals) {
 	}
 }
 
-func loadServices(dir string, cfg *Config) error {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("read %s: %w", dir, err)
+// serviceFileLoadable reports whether a name under services/ is a
+// service file the loader reads.
+//
+// Dotfiles and the `.disabled` suffix convention are skipped so the
+// loader matches entrypoint.d's hidden/disabled rules. An operator can
+// park a service file out of rotation with
+//
+//	mv 20_worker.toml 20_worker.toml.disabled
+//
+// without renaming away from .toml and without `zpctl reread`
+// complaining. Editor swap files (`.foo.toml.swp`, `#foo.toml`-style
+// autosave variants) also become safe to leave in services/ during
+// edits because the `.foo.toml` branch is hidden and `.swp` is not
+// `.toml`.
+func serviceFileLoadable(name string) bool {
+	if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".disabled") {
+		return false
 	}
-	// os.ReadDir is documented as sorted by name on most systems, but be explicit:
-	// the boot order is load-bearing and we don't want it to depend on the OS.
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].Name() < entries[j].Name()
-	})
+	return strings.HasSuffix(name, ".toml")
+}
 
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		// Skip dotfiles and the `.disabled` suffix convention so the
-		// loader matches entrypoint.d's hidden/disabled rules. An
-		// operator can park a service file out of rotation with
-		//   mv 20_worker.toml 20_worker.toml.disabled
-		// without renaming away from .toml and without `zpctl
-		// reread` complaining. Editor swap files (`.foo.toml.swp`,
-		// `#foo.toml`-style autosave variants) also become safe to
-		// leave in services/ during edits because the `.foo.toml`
-		// branch is hidden and `.swp` is not `.toml`.
-		if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".disabled") {
-			continue
-		}
-		if !strings.HasSuffix(name, ".toml") {
-			continue
-		}
-		path := filepath.Join(dir, name)
-		// Per-file isolation: a file that fails to parse or validate
-		// is recorded and skipped, never aborting the batch. A single
-		// malformed file (e.g. a stray `replicas = ""` from a config
-		// generator) must not stop unrelated, valid services from
+func loadServices(src *Source, cfg *Config) {
+	names := make([]string, 0, len(src.Services)+len(src.Unreadable))
+	for name := range src.Services {
+		names = append(names, name)
+	}
+	for name := range src.Unreadable {
+		names = append(names, name)
+	}
+	// Sorted by name: the boot order is load-bearing and must depend on
+	// neither the OS nor map iteration.
+	sort.Strings(names)
+
+	for _, name := range names {
+		// Per-file isolation: a file that fails to read, parse or
+		// validate is recorded and skipped, never aborting the batch. A
+		// single malformed file (e.g. a stray `replicas = ""` from a
+		// config generator) must not stop unrelated, valid services from
 		// loading. Cross-service checks (name collisions,
 		// exit_code_from) stay in validate() and remain fatal: those
 		// aren't "one bad file" but genuine whole-config conflicts.
-		svc, ferr := loadServiceFile(path, name, &cfg.Globals)
+		if why, bad := src.Unreadable[name]; bad {
+			cfg.SkippedFiles = append(cfg.SkippedFiles, FileError{File: name, Err: errors.New(why)})
+			continue
+		}
+		svc, ferr := loadServiceFile(src.Services[name], name, &cfg.Globals)
 		if ferr != nil {
 			cfg.SkippedFiles = append(cfg.SkippedFiles, FileError{File: name, Err: ferr})
 			continue
 		}
 		cfg.Services = append(cfg.Services, *svc)
 	}
-	return nil
 }
 
 // loadServiceFile decodes, defaults, and per-service-validates a single
-// service file. The returned error is everything wrong with this file,
-// joined into one message so an operator can fix all of it in one pass
-// (matching validate()'s aggregate-then-report behavior, scoped to the
-// file). It never touches other files, so the caller can isolate the
-// failure.
-func loadServiceFile(path, name string, g *Globals) (*Service, error) {
+// service file from its text. The returned error is everything wrong
+// with this file, joined into one message so an operator can fix all of
+// it in one pass (matching validate()'s aggregate-then-report behavior,
+// scoped to the file). It never touches other files, so the caller can
+// isolate the failure.
+func loadServiceFile(text, name string, g *Globals) (*Service, error) {
 	var svc Service
-	md, err := toml.DecodeFile(path, &svc)
+	md, err := toml.Decode(text, &svc)
 	if err != nil {
 		return nil, err
 	}

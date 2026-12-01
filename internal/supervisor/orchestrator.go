@@ -124,6 +124,23 @@ type Orchestrator struct {
 	// Nobody signals that child again; it dies by Pdeathsig SIGKILL
 	// when PID 1 exits, skipping graceful stop entirely.
 	stopping bool
+
+	// opMu guards the op gate an in-place upgrade closes (handover.go):
+	// ops counts state-changing operations in flight, quiesced refuses
+	// new ones. A leaf lock: nothing else is taken while it is held.
+	opMu     sync.Mutex
+	ops      int
+	quiesced bool
+
+	// takeover, set by SetTakeover and consumed by the next Run, makes
+	// that Run carry on from a previous image's instances instead of
+	// booting. resumed stays true for the life of such a Run; the
+	// counters and takeoverDone report what it did. All under mu.
+	takeover         *Takeover
+	takeoverDone     chan struct{}
+	takeoverRestored int
+	takeoverStarted  int
+	resumed          bool
 }
 
 // errShuttingDown is returned by mutating entry points (Reload,
@@ -281,8 +298,17 @@ func (o *Orchestrator) Run(ctx context.Context) int {
 	// take RLock, the writer must publish via Lock to pair.
 	o.mu.Lock()
 	o.runners = nil
-	for _, svc := range o.cfg.Services {
-		o.runners = append(o.runners, expandServiceToRunners(svc, o.baseEnv, o.spawner, o.clock, o.log)...)
+	takeover, takeoverDone := o.takeover, o.takeoverDone
+	o.takeover = nil
+	o.resumed = takeover != nil
+	if takeover != nil {
+		// In-place upgrade: carry on from the previous image's instances
+		// (handover.go). Restored before any Run goroutine exists.
+		o.runners = o.buildTakeoverRunnersLocked(takeover)
+	} else {
+		for _, svc := range o.cfg.Services {
+			o.runners = append(o.runners, expandServiceToRunners(svc, o.baseEnv, o.spawner, o.clock, o.log)...)
+		}
 	}
 	sortRunners(o.runners)
 	o.runnerCtx = runnerCtx
@@ -308,13 +334,27 @@ func (o *Orchestrator) Run(ctx context.Context) int {
 		o.spawnRunnerGoroutine(r, runnerCtx, &wg)
 	}
 
+	if takeover != nil {
+		// Every handed-over instance has its runner and that runner is
+		// live. Instances the previous image did not hand over (boot
+		// skips the restored ones) are started below; boot never fails
+		// a takeover.
+		close(takeoverDone)
+	}
+
 	bootErr := o.boot(ctx)
 	if bootErr != nil {
 		o.log.Error("boot failed", "err", bootErr)
 		o.stopAll()
 		return 1
 	}
-	o.log.Info("boot complete", "services", len(runnersSnap))
+	if takeover != nil {
+		restored, started := o.TakeoverCounts()
+		o.log.Info("takeover complete", "restored", restored, "started", started)
+		go o.reconcileAutoScale()
+	} else {
+		o.log.Info("boot complete", "services", len(runnersSnap))
+	}
 
 	// Optional: watch the configured exit_code_from service for terminal
 	// state, which triggers an orderly shutdown of everything else.
@@ -350,8 +390,14 @@ func (o *Orchestrator) boot(ctx context.Context) error {
 	o.mu.RLock()
 	snap := append([]*Runner(nil), o.runners...)
 	bootTimeout := o.cfg.Globals.BootTimeout.Std()
+	resumed := o.resumed
 	o.mu.RUnlock()
 	for _, r := range snap {
+		// Taken over from the previous image: already in the state it
+		// was handed over in, not to be started again.
+		if r.wasAdopted() {
+			continue
+		}
 		bctx, bcancel := context.WithTimeout(ctx, bootTimeout)
 		err := o.bootOne(bctx, r)
 		bcancel()
@@ -375,6 +421,14 @@ func (o *Orchestrator) boot(ctx context.Context) error {
 			// order and not a hard dependency graph.
 			if r.Cfg().OnBootFailure == config.BootContinue {
 				o.log.Error("boot: service failed to boot; continuing (on_boot_failure = continue)",
+					"service", r.DisplayName(), "err", err)
+				continue
+			}
+			// After a takeover a boot failure is never fatal, whatever
+			// on_boot_failure says: failing here stops every service the
+			// upgrade just carried over and ends PID 1.
+			if resumed {
+				o.log.Error("takeover: service failed to start; the others keep running",
 					"service", r.DisplayName(), "err", err)
 				continue
 			}

@@ -30,6 +30,38 @@ type Process struct {
 	PID       int
 	StartedAt time.Time
 	Exit      <-chan reaper.ExitInfo
+	// Pdeathsig records whether the child was started with the
+	// parent-death SIGKILL armed. Such a child does not survive an
+	// in-place upgrade (see armPdeathsig).
+	Pdeathsig bool
+}
+
+// selfIsInit is whether zpinit is PID 1 of its PID namespace. A
+// variable so tests can pretend.
+var selfIsInit = os.Getpid() == 1
+
+// armPdeathsig decides whether a child gets the parent-death SIGKILL.
+// A service can opt out; a zpinit that is PID 1 never arms it. There
+// the kernel already does the job, and does it better: when PID 1 of a
+// PID namespace dies, every process in the namespace is killed, not
+// just the direct children. What the per-child signal adds on top is
+// only harm: it fires when the spawning thread ends, which is what an
+// in-place upgrade's execve does to every thread but one, so it would
+// kill services across an upgrade that zpinit itself survives.
+func armPdeathsig(wanted bool) bool {
+	return wanted && !selfIsInit
+}
+
+// Adopt wraps a child that an earlier zpinit image started and this
+// one inherited across an in-place upgrade. It registers the PID with
+// the reaper, so it must run before the reap loop starts.
+func Adopt(name string, pid int, startedAt time.Time, r *reaper.Reaper) *Process {
+	return &Process{
+		Name:      name,
+		PID:       pid,
+		StartedAt: startedAt,
+		Exit:      r.Adopt(pid),
+	}
 }
 
 // Spawn starts cfg's command with the merged environment and registers
@@ -68,7 +100,8 @@ func Spawn(cfg config.Service, baseEnv []string, r *reaper.Reaper, log *slog.Log
 	cmd.Env = MergeEnv(baseEnv, cfg.Env)
 	cmd.Stdout = stdoutTarget
 	cmd.Stderr = stderrTarget
-	cmd.SysProcAttr = baseSysProcAttr(cfg.WantsPdeathsig())
+	pdeathsig := armPdeathsig(cfg.WantsPdeathsig())
+	cmd.SysProcAttr = baseSysProcAttr(pdeathsig)
 	if cred != nil {
 		cmd.SysProcAttr.Credential = cred
 	}
@@ -110,6 +143,7 @@ func Spawn(cfg config.Service, baseEnv []string, r *reaper.Reaper, log *slog.Log
 		PID:       proc.Pid,
 		StartedAt: time.Now(),
 		Exit:      exitCh,
+		Pdeathsig: pdeathsig,
 	}, nil
 }
 
@@ -137,7 +171,7 @@ func SpawnOneShot(name string, command, env []string, r *reaper.Reaper, log *slo
 	cmd.Env = env
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	cmd.SysProcAttr = baseSysProcAttr(true)
+	cmd.SysProcAttr = baseSysProcAttr(armPdeathsig(true))
 
 	proc, exitCh, err := r.SpawnTracked(func() (*os.Process, error) {
 		if err := cmd.Start(); err != nil {

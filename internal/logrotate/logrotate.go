@@ -61,6 +61,18 @@ func New() *Rotator {
 // or two stats per file per tick; data is only copied at the moment a
 // file crosses a limit.
 func Run(ctx context.Context, interval time.Duration, targets func() []Target, log *slog.Logger) {
+	RunGated(ctx, interval, targets, nil, log)
+}
+
+// RunGated is Run with a gate around every pass. hold is asked before
+// a pass: when it says ok the pass runs and release is called after
+// it, otherwise the pass is skipped and the next tick asks again. A
+// nil hold means no gate.
+//
+// It exists for the in-place upgrade, which replaces the process image
+// and must not do so between a rotation's copy and its truncate: the
+// copy would be made again by the next image, into a second backup.
+func RunGated(ctx context.Context, interval time.Duration, targets func() []Target, hold func() (release func(), ok bool), log *slog.Logger) {
 	r := New()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -70,7 +82,14 @@ func Run(ctx context.Context, interval time.Duration, targets func() []Target, l
 			return
 		case <-ticker.C:
 		}
-		r.checkAll(targets, log)
+		if hold == nil {
+			r.checkAll(targets, log)
+			continue
+		}
+		if release, ok := hold(); ok {
+			r.checkAll(targets, log)
+			release()
+		}
 	}
 }
 

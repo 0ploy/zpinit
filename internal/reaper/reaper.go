@@ -61,6 +61,7 @@ type Reaper struct {
 
 	mu      sync.Mutex
 	tracked map[int]tracking
+	paused  bool // SpawnTracked refuses; see SetPaused
 }
 
 func New(log *slog.Logger) *Reaper {
@@ -91,6 +92,10 @@ func (r *Reaper) SpawnTracked(spawn func() (*os.Process, error)) (*os.Process, <
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if r.paused {
+		return nil, nil, ErrPaused
+	}
+
 	var start time.Duration
 	if r.oom != nil {
 		start = r.oom.Now()
@@ -102,6 +107,58 @@ func (r *Reaper) SpawnTracked(spawn func() (*os.Process, error)) (*os.Process, <
 	ch := make(chan ExitInfo, 1)
 	r.tracked[proc.Pid] = tracking{ch: ch, start: start}
 	return proc, ch, nil
+}
+
+// ErrPaused is returned by SpawnTracked while spawning is paused.
+var ErrPaused = errors.New("spawning is paused")
+
+// SetPaused turns spawning through this reaper off or on. An in-place
+// upgrade pauses it for the moment between taking the list of children
+// and replacing the process image: a child started in that window would
+// be in nobody's list. It waits for a spawn already under way.
+func (r *Reaper) SetPaused(on bool) {
+	r.mu.Lock()
+	r.paused = on
+	r.mu.Unlock()
+}
+
+// Adopt registers a child this process did not start through
+// SpawnTracked: one inherited across an in-place upgrade, where the
+// previous image started it and this one reaps it. It must be called
+// before the first Reap, otherwise a child that is already a zombie is
+// reaped as an orphan and its exit status is gone.
+//
+// A PID that is not a child of this process is never adopted: its
+// channel reports it gone at once, with exit code 255. Signalling a
+// stranger's process group on the word of a stale list would be worse
+// than restarting a service that did not need it.
+func (r *Reaper) Adopt(pid int) <-chan ExitInfo {
+	ch := make(chan ExitInfo, 1)
+	if !isOwnChild(pid) {
+		r.log.Error("adopt: not a child of this process; treating it as exited", "pid", pid)
+		ch <- ExitInfo{PID: pid, ExitCode: 255}
+		close(ch)
+		return ch
+	}
+	var start time.Duration
+	if r.oom != nil {
+		start = r.oom.Now()
+	}
+	r.mu.Lock()
+	r.tracked[pid] = tracking{ch: ch, start: start}
+	r.mu.Unlock()
+	return ch
+}
+
+// Tracked returns the PIDs currently registered for exit notification.
+func (r *Reaper) Tracked() []int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]int, 0, len(r.tracked))
+	for pid := range r.tracked {
+		out = append(out, pid)
+	}
+	return out
 }
 
 // Untrack removes a PID from tracking. A subsequent reap of that PID

@@ -131,7 +131,37 @@ The `-race` build needs cgo, so for a race-checked Linux run mount the
 tree into a Go image instead:
 
 ```sh
-docker run --rm -v "$PWD":/src -w /src golang:1.27 go test -race ./...
+docker run --rm --init -v "$PWD":/src -w /src golang:1.27 go test -race ./...
+```
+
+`--init` matters: without it `go` is the container's PID 1 and reaps
+nothing, so a test that checks a killed grandchild is gone
+(`TestExecConnectionDropKillsGroup`) finds its zombie and fails.
+
+## In-place upgrade tests
+
+`test/integration/upgrade_test.go` drives `zpctl upgrade` end to end.
+An upgrade needs two binaries that differ, and the rollback needs a
+"new" binary that passes the pre-flight check and then fails to take
+over. `upgradeBin` builds those variants on demand with
+`-X main.version=...` and `-X main.upgradeTestFault=...`. The fault
+variable exists only for this: it is empty in every real build and
+there is no way to set it at run time.
+
+Most of the tests run zpinit as an ordinary process, where services
+carry the parent-death signal, so their service files set `pdeathsig =
+false`. `TestUpgradeAsPID1` covers what only PID 1 shows (no opt-out,
+the process name after the switch, `docker stop` afterwards) in a
+throwaway container, and skips without a docker daemon like the other
+PID 1 tests. It copies its files in with `docker cp` rather than
+bind-mounting them, so it also runs from inside a container that has
+the docker socket and CLI mounted:
+
+```sh
+docker run --rm --init -v "$PWD":/src -w /src \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /path/to/static/docker:/usr/local/bin/docker:ro \
+  golang:1.27 go test -tags=integration ./test/integration/ -run TestUpgradeAsPID1
 ```
 
 ## Linux dev environment (zdev)

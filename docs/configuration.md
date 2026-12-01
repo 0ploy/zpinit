@@ -423,11 +423,13 @@ on_boot_failure = "fail"
 stop_signal  = "TERM"   # or "INT", "QUIT", "USR1", "HUP", "PWR", ...
 stop_timeout = "10s"
 
-# Default true: the service gets SIGKILL from the kernel if zpinit
-# itself dies, so nothing outlives its supervisor. Set false only for a
-# process that must survive a zpinit restart (a host-side zpinit
-# supervising long-lived shims that are re-adopted after an in-place
-# upgrade). See docs/security.md.
+# Only matters when zpinit is NOT PID 1 (run by another init, on a
+# host). Default true: the service gets SIGKILL from the kernel if
+# zpinit itself dies, so nothing outlives its supervisor. Set false for
+# a process that must survive zpinit being replaced; `zpctl upgrade`
+# refuses to upgrade over a service that has it on. As PID 1 zpinit
+# never sets the signal and this key has no effect: the kernel ends
+# every process with PID 1 anyway. See docs/security.md.
 pdeathsig = true
 
 # Default true. Set false if the service should be left alone across

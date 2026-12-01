@@ -130,16 +130,54 @@ cannot read, `fs.suid_dumpable`) is not touched.
 
 ## Parent-death signal and `pdeathsig = false`
 
-Every supervised child gets `Pdeathsig: SIGKILL`: if zpinit dies, the
-kernel kills its children, so nothing keeps running without a
-supervisor. A service can opt out with `pdeathsig = false`. Such a
-service **outlives its supervisor**: after a zpinit crash or restart
-it keeps running with no zpinit tracking it, and a restarted zpinit
-starts a second copy unless the service itself guards against that
-(a pidfile, a lock, re-adoption). The opt-out exists for a host-side
-zpinit supervising long-lived per-VM shims, where an in-place zpinit
-upgrade must not take every VM down; it has no use inside an ordinary
-container.
+Nothing should keep running without a supervisor. How that is ensured
+depends on where zpinit runs.
+
+**As PID 1** (a container, a microVM) the kernel does it: when PID 1
+of a PID namespace dies, every process in the namespace is killed, the
+ones that double-forked away included. zpinit sets no parent-death
+signal there, and `pdeathsig` in a service file has no effect. The
+per-child signal would add nothing to what the kernel already does,
+and it would break the [in-place
+upgrade](architecture.md#in-place-upgrade): the kernel ties it to the
+thread that started the child, and the `execve` an upgrade performs
+ends every thread of zpinit but one, so services would be killed by an
+upgrade that zpinit itself survives.
+
+**Not as PID 1** (zpinit started by another init, on a host) there is
+no such backstop, so every supervised child gets `Pdeathsig: SIGKILL`:
+if zpinit dies, the kernel kills its children. A service can opt out
+with `pdeathsig = false`. Such a service **outlives its supervisor**:
+after a zpinit crash or restart it keeps running with no zpinit
+tracking it, and a restarted zpinit starts a second copy unless the
+service itself guards against that (a pidfile, a lock). The opt-out
+exists for a host-side zpinit supervising long-lived per-VM shims that
+must survive zpinit being replaced. `zpctl upgrade` needs it there:
+it refuses to upgrade over a service that still carries the signal,
+because the upgrade would kill it.
+
+## In-place upgrade
+
+`zpctl upgrade` makes PID 1 `execve` a binary named by a path, so it
+is as privileged as an operation on the control socket gets. It adds
+no new way in: the request comes over the control socket, with its two
+gates (above), and whoever passes them can already stop every service
+or end the container.
+
+zpinit does not download the binary and does not verify where it came
+from. That is the job of whatever put it on disk: a config management
+tool comparing a pinned checksum, or the image build. What zpinit
+checks is whether the file is a zpinit that can take over (it runs it
+with `--upgrade-check` before switching), and that the file it
+switches to is the file it checked.
+
+The state handed to the next image contains zpinit's environment,
+secrets included. It lives in an anonymous in-memory file (`memfd`; an
+already-unlinked temporary file where that is unavailable) that never
+has a name on disk. Its descriptor and the others that cross the
+`execve` are inheritable for that one call only: the incoming image
+marks them close-on-exec before it can start a child and closes the
+state once it has taken over, so no service ever inherits them.
 
 ## Machine mode
 

@@ -17,6 +17,7 @@ dev compiles via build tags but doesn't exercise PID-1 paths.
 | `internal/supervisor`  | Per-service state machine, orchestrator (boot, readiness, reload, shutdown), control server.  |
 | `internal/logrotate`   | Copy-and-truncate rotation of service log files by size and age, optional gzip.                |
 | `internal/ctlproto`    | Wire protocol between zpinit and zpctl.                                                        |
+| `internal/handover`    | What one zpinit image passes to the next across an in-place upgrade: the state document and the descriptors that cross `execve`. |
 | `internal/resources`   | cgroup v1/v2 + /proc CPU/memory detection. Produces the `ZPINIT_CPU_*`/`ZPINIT_MEMORY_BYTES` env vars. |
 
 ## Per-service state machine
@@ -368,6 +369,154 @@ exit codes. Anything that spawns through the reaper (services, the
 resident wrap's CMD, vsock exec sessions) therefore starts after
 entrypoint.d too.
 
+## In-place upgrade
+
+`zpctl upgrade [PATH]` replaces the running zpinit with another zpinit
+binary by `execve`. The process is the same one before and after: same
+PID, same children, same open stdout and stderr. Only the program
+changes. Nothing is restarted, so a service keeps its PID, its open
+connections and its uptime.
+
+zpinit does not fetch the binary. Whoever manages the host or the
+image puts it in place (written next to the old file and renamed over
+it; overwriting a running binary fails) and then runs the command.
+`PATH` defaults to the path zpinit was started from, which after such
+a rename names the new file. Name the path explicitly when the old
+binary was moved aside instead: zpinit follows a rename of its own
+file and would compare itself with itself.
+
+It is available in supervise mode in a container or on a host. Machine
+mode refuses it, and the resident wrap (`--init`) has no control
+socket to ask over.
+
+### Sequence
+
+The outgoing image (`upgrader.run` in `cmd/zpinit/upgrade_linux.go`)
+works on the supervise loop, so an upgrade cannot overlap a `SIGHUP`
+reload or the start of a shutdown. Every step before the last can be
+undone, and is, when a later one fails:
+
+1. **Compare the binaries** by SHA-256. Identical: answer "nothing to
+   do", exit 0. That makes the command safe to run on every pass of a
+   config management tool.
+2. **Hold the supervisor still** (`Orchestrator.Quiesce`). No reload,
+   no boot of an added service, no state-changing control verb and no
+   log rotation pass may be in flight, and none can start until the
+   upgrade is over.
+3. **Check the configuration.** The files on disk must describe what
+   is running (see below). Their text is read once and kept.
+4. **Pre-flight.** The new binary is run as an ordinary child process
+   with `--upgrade-check` and a state like the real one on stdin. It
+   must parse it, accept the configuration with its own loader, find a
+   service file for every instance, and print a fixed answer line.
+   Exit status 0 alone is not enough: `/bin/true` exits 0 too.
+5. **Freeze.** The reap loop is stopped, every runner is parked
+   between two events (after settling an exit it had already been
+   handed), and spawning is paused. From here the set of children
+   cannot change from zpinit's side. A child that dies now stays a
+   zombie, which the next image reaps.
+6. **Switch.** The final state goes into an anonymous in-memory file,
+   and zpinit calls `execve` on the new binary with the original
+   arguments.
+
+The incoming image (`runTakeover`) recognizes the handover by an
+environment variable naming the inherited descriptors, removes it at
+once, and carries on from the state instead of booting: no config read
+from disk, no `entrypoint.d`, no service start. Each handed-over
+instance gets its runner back in the state it was in, with its child
+registered for reaping before the reap loop exists. Then the control
+socket is bound again and the waiting `zpctl upgrade` gets its answer,
+on the connection it opened to the old image: that descriptor crossed
+the `execve` too.
+
+### What crosses and what does not
+
+Carried in the state: the configuration as TOML text, the environment
+zpinit was started with, what `entrypoint.d` added to it at boot, and
+per instance the state, PID, start time, crash count, spawn count,
+readiness, and how it last exited. The configuration travels as text
+on purpose. The config file format already has to stay readable across
+versions; zpinit's internal structs do not, and an old image's structs
+would be the wrong thing to hand a new one.
+
+Not carried: timers. A service waiting out a backoff waits its initial
+backoff again; log rotation's interval starts over. Resource limits
+are detected afresh, and `replicas = "auto"` services are rebalanced
+against the new reading afterwards.
+
+Open connections to the control socket end with the old image. A
+`zpctl tail --follow` stops with a stream error and has to be started
+again.
+
+### What it refuses
+
+An upgrade that cannot be done cleanly right now is not attempted.
+`zpctl upgrade` exits 1 and the message says which case it is:
+
+| Message | Meaning |
+| --- | --- |
+| `upgrade not possible right now: ...; try again` | Something is in flight: a reload, a service still booting, stopping or not started yet, a control verb, a readiness probe or reload command. Nothing is wrong; run it again. |
+| `the configuration on disk is not the one that is running` | A service file or `[env]` was edited and not applied, or a running service's file no longer loads. The next image is handed the disk's text as the running configuration, so the two have to agree. Apply the edit with `zpctl update`, or revert it. A changed file of a `reloadable = false` service counts as well and has to be reverted: `update` will not apply it. |
+| `did not pass the pre-flight check` | The file is not a zpinit, is one too old to take over, does not run on this machine, or rejects the running configuration. The reason it gave follows. |
+| `would be killed by the upgrade` | zpinit is not PID 1, and the named services carry the parent-death signal (see [security.md](security.md#parent-death-signal-and-pdeathsig--false)). |
+| `not supported in machine mode` | As it says. |
+
+### When the new binary cannot take over
+
+The pre-flight check runs the takeover's own parsing on the takeover's
+own input, so what it lets through is a binary that reads this state.
+A failure after it is a bug in the new binary, and the takeover is
+built so that it still does not cost PID 1:
+
+- The takeover first builds everything from the state without touching
+  anything outside the process. If that fails, or panics, it **rolls
+  back**: it `execve`s the previous binary, which it inherited as an
+  open descriptor, with the same state. That image wrote the state and
+  nothing has changed since, so it resumes where it stopped. `zpctl
+  upgrade` reports the failure and exits 1. Until the next upgrade or
+  restart, `ps` shows the process under the descriptor's number
+  instead of `zpinit`, because that is the path it was exec'd by.
+- After that, the takeover starts reaping and there is no way back.
+  From there on nothing is fatal: the control socket bind is retried,
+  and a service that fails to start is logged, never a reason to exit.
+- If the rollback itself fails, zpinit stays alive as a bare init
+  (`runDegraded`): it reaps, logs loudly that it is degraded, and
+  supervises nothing. The services keep running. There is no control
+  socket; on a stop signal it asks its children to terminate and
+  exits. Exiting right away would have been simpler and would have
+  killed every process in the container.
+
+What none of this covers is a new binary that crashes outright in the
+first instants after the `execve`, before its own code runs or in a
+way it cannot catch. PID 1 then dies as it would from any other crash
+of zpinit.
+
+### Limits worth knowing
+
+- **Both sides need the feature.** A binary without `--upgrade-check`
+  fails the pre-flight check, so there is no downgrade below the first
+  version that has it. The state carries a format number
+  (`handover.Format`); it changes only when an older reader would
+  misread the new layout, and a reader turns down a number it does
+  not know.
+- **A stop signal in the switch.** `execve` resets signal handlers,
+  and the new image needs a moment to install its own. A `SIGTERM`
+  that lands exactly there is lost (for PID 1 of a container the
+  kernel drops a signal that has no handler), and the runtime's stop
+  timeout then ends the container the hard way. The window is a few
+  milliseconds; the old image checks for a pending stop immediately
+  before the `execve`, and the new one installs the stop latch as its
+  first act.
+- **Processes that asked for their own parent-death signal.** zpinit
+  as PID 1 sets none on its services, but a process can ask the kernel
+  for one itself (`prctl(PR_SET_PDEATHSIG)`, `setpriv --pdeathsig`).
+  `execve` ends every thread of zpinit but one, and the kernel counts
+  that as the parent dying for children of the others. Such a process
+  receives its signal during an upgrade.
+- **The image.** The binary on disk lives in the container's writable
+  layer. A container recreated from its image starts whatever zpinit
+  the image has.
+
 ## Control protocol
 
 `zpctl` talks to zpinit over a Unix socket (default
@@ -390,9 +539,8 @@ Service names are constrained to `[a-zA-Z0-9_-]+`, so a `:` is always
 supervisord syntax and never collides with a real name; an unrecognized
 process suffix is rejected client-side rather than silently widening to
 the whole group. Keeping the shim in the client (not the daemon) means
-it works against any daemon version: PID 1 cannot be hot-swapped, so a
-container running an older `zpinit` still honors `worker:*` from an
-updated `zpctl`.
+it works against any daemon version: a container still running an
+older `zpinit` honors `worker:*` from an updated `zpctl`.
 
 The response status-line `code` maps 1:1 to `zpctl`'s process exit
 status, and the taxonomy is stable for machine consumers: `0` success,

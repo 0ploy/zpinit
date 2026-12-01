@@ -81,12 +81,16 @@ func main() {
 	// daemon only ever sees native syntax and migrating fleets keep
 	// working against any daemon version. Done before dialing so a
 	// malformed target fails locally without a socket round-trip.
-	translated, err := translateTargets(args[1:])
-	if err != nil {
-		errorf("%v", err)
-		os.Exit(ctlproto.CodeUnknownService)
+	// (`upgrade` takes a path, not a target: a ':' in it is just a
+	// character.)
+	if args[0] != "upgrade" {
+		translated, err := translateTargets(args[1:])
+		if err != nil {
+			errorf("%v", err)
+			os.Exit(ctlproto.CodeUnknownService)
+		}
+		args = append(args[:1], translated...)
 	}
-	args = append(args[:1], translated...)
 
 	// The wire protocol is space-delimited, one request per line: an
 	// argument containing whitespace would silently re-split into
@@ -114,7 +118,14 @@ func main() {
 	// a response, so we just skip the fixed client deadline for these
 	// (as we do for streaming) and trust the server-side budget.
 	longRunning := !streaming && isWaitCmd(args)
-	if !streaming && !longRunning {
+	switch {
+	case args[0] == "upgrade":
+		// The daemon checks the new binary, comes to rest and replaces
+		// itself, and the answer is written by whichever zpinit is in
+		// charge afterwards. Longer than the daemon's own bound for all
+		// of that, so the daemon's verdict is the one that gets printed.
+		_ = conn.SetDeadline(time.Now().Add(150 * time.Second))
+	case !streaming && !longRunning:
 		_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 	}
 
@@ -258,6 +269,11 @@ Common commands:
   reread                  dry-run config diff
   signal NAME[/N] SIG     send arbitrary signal
   shutdown                stop supervisor
+  upgrade [PATH]          switch the running zpinit to the binary now on disk
+                          (PATH, default: where zpinit was started from) without
+                          restarting anything; services keep running. Exits 0 when
+                          upgraded or already current, 1 when refused (the running
+                          zpinit stays in charge)
 
 NAME refers to a service; for services with replicas > 1, NAME selects
 every replica and NAME/N selects replica N (0..replicas-1).
