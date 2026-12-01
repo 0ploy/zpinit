@@ -25,6 +25,15 @@
 
 ### Changed
 
+- **`zpctl help` is grouped, shorter, and goes to stdout.** Commands
+  are sorted into sections (services, inspect, configuration,
+  supervisor), one line each in one aligned column, followed by the
+  options, targets and exit codes. `zpctl help`, `-h` and `--help` now
+  print to stdout, so `zpctl help | less` works; `zpctl` without a
+  command still prints the help to stderr and exits 1. A mistyped
+  option prints a one-line error and a pointer to `zpctl help` instead
+  of the whole text.
+
 - **An unknown key in `zpinit.toml` no longer stops zpinit from
   starting.** The key is named in a warning and ignored; every other
   setting in the file applies. Before, one typo or a key written for a
