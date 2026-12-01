@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -21,11 +23,24 @@ func main() {
 		socket      string
 		colorMode   string
 	)
-	flag.BoolVar(&showVersion, "version", false, "print version and exit")
-	flag.StringVar(&socket, "socket", "", "control socket `path` (default $ZPINIT_SOCKET or "+defaultSocket+")")
-	flag.StringVar(&colorMode, "color", "auto", "colour the output: `when` is auto, always or never")
-	flag.Usage = usage
-	flag.Parse()
+	// Parse errors are reported here rather than by the flag package,
+	// which would answer a mistyped flag with the whole help text and
+	// push its one-line error off the screen. The descriptions live in
+	// the Options section of the help (help.go), not here.
+	fs := flag.NewFlagSet("zpctl", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.BoolVar(&showVersion, "version", false, "")
+	fs.StringVar(&socket, "socket", "", "")
+	fs.StringVar(&colorMode, "color", "auto", "")
+	parseErr := fs.Parse(os.Args[1:])
+	// -h / --help: the flag package reports them as ErrHelp.
+	wantHelp := errors.Is(parseErr, flag.ErrHelp)
+	if parseErr != nil && !wantHelp {
+		errorf("%v", parseErr)
+		fmt.Fprintln(os.Stderr, "Run 'zpctl help' for usage.")
+		// 2 is what the flag package itself exits with on a bad flag.
+		os.Exit(2)
+	}
 
 	if showVersion {
 		fmt.Println(version)
@@ -43,18 +58,17 @@ func main() {
 	if socket == "" {
 		socket = defaultSocket
 	}
-	args := flag.Args()
-	if len(args) == 0 {
-		usage()
-		os.Exit(1)
-	}
+	args := fs.Args()
 
 	// --color is also accepted after the command, where ls, grep and
 	// bat users type it. Stripped here so the daemon never sees it.
-	args, colorMode, err := extractColorFlag(args, colorMode)
-	if err != nil {
-		errorf("%v", err)
-		os.Exit(ctlproto.CodeFailed)
+	if len(args) > 0 {
+		var err error
+		args, colorMode, err = extractColorFlag(args, colorMode)
+		if err != nil {
+			errorf("%v", err)
+			os.Exit(ctlproto.CodeFailed)
+		}
 	}
 	if !validColorMode(colorMode) {
 		errorf("--color %q: want auto, always or never", colorMode)
@@ -65,15 +79,18 @@ func main() {
 	stdoutColor := colorEnabled(colorMode, isTerminal(os.Stdout), os.Getenv)
 	stderrColor = colorEnabled(colorMode, isTerminal(os.Stderr), os.Getenv)
 
-	// Local short-circuit: `zpctl help` (and -h / --help) prints local
-	// usage without dialing the socket, so it works in containers where
-	// zpinit isn't running yet (e.g. interactive debug shells, image
-	// inspection). The daemon-side help endpoint mirrors this list, so
-	// nothing is lost by answering locally.
-	switch args[0] {
-	case "help", "-h", "--help":
-		usage()
+	// Help is answered locally, without dialing the socket, so it works
+	// in containers where zpinit isn't running yet (interactive debug
+	// shells, image inspection). Asked for, it is the output and goes
+	// to stdout (`zpctl help | less`); shown because no command was
+	// given, it is a usage error and goes to stderr.
+	if wantHelp || (len(args) > 0 && args[0] == "help") {
+		printHelp(os.Stdout, stdoutColor)
 		return
+	}
+	if len(args) == 0 {
+		printHelp(os.Stderr, stderrColor)
+		os.Exit(1)
 	}
 
 	// supervisord group:process targets (e.g. `restart worker:*`) are
@@ -229,50 +246,4 @@ func runStreamingClient(conn net.Conn, pc *ctlproto.Conn) {
 		}
 		fmt.Println(line)
 	}
-}
-
-func usage() {
-	fmt.Fprintf(os.Stderr, `usage: zpctl [--socket PATH] [--color WHEN] COMMAND [ARGS...]
-
-Commands match supervisorctl naming where possible.
-
-Common commands:
-  status [--verbose] [--json] [NAME...]
-                          list service states; --verbose adds RSS/CPU/fd/spawns;
-                          --json emits one JSON object per line (NDJSON)
-  start [--wait] NAME[/N] | all
-                          start service(s); --wait blocks until RUNNING + ready
-  stop NAME[/N] | all     stop service(s)
-  restart [--wait] NAME[/N] | all
-                          stop then start; --wait blocks until RUNNING + ready
-  pid [NAME[/N]]          PID of zpinit or a service replica
-  ready [NAME[/N]...]     exit 0 iff selected services are Running and [ready] passed
-  resolve NAME            print the service's source TOML path + enabled state (JSON)
-  cat NAME...             print the service's source TOML file (as on disk)
-  tail [--follow|-f] NAME[/N]
-                          dump file-logged stdout (last 8KB); --follow streams new lines
-  update [NAME...]        apply config changes (= SIGHUP); with NAME(s), apply only
-                          those services' add/remove/restart (global [env] deferred)
-  reload [NAME[/N]...]    in-place reload (reload_signal/_command or full restart);
-                          no args is equivalent to update
-  reread                  dry-run config diff
-  signal NAME[/N] SIG     send arbitrary signal
-  shutdown                stop supervisor
-
-NAME refers to a service; for services with replicas > 1, NAME selects
-every replica and NAME/N selects replica N (0..replicas-1).
-
-supervisord group:process targets are also accepted: NAME:* (and
-NAME:NAME) select every replica, and NAME:NAME_N selects replica N.
-
-Socket resolution: --socket PATH, else $ZPINIT_SOCKET, else %s.
-
-Colour: --color auto|always|never, before or after COMMAND. auto (the
-default) colours status, cat, reread/update and error messages on a
-terminal only, and not at all with NO_COLOR set or TERM=dumb.
-
-Exit codes: 0 ok, 1 operation failed, 2 daemon unreachable,
-3 unknown service.
-
-`, defaultSocket)
 }

@@ -16,6 +16,7 @@ import (
 
 const (
 	ansiReset    = "\x1b[0m"
+	ansiBold     = "\x1b[1m"
 	ansiRed      = "\x1b[31m"
 	ansiBoldRed  = "\x1b[1;31m"
 	ansiGreen    = "\x1b[32m"

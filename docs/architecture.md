@@ -16,7 +16,7 @@ dev compiles via build tags but doesn't exercise PID-1 paths.
 | `internal/service`     | Process spawn with SysProcAttr, credentials, log destinations.                                 |
 | `internal/supervisor`  | Per-service state machine, orchestrator (boot, readiness, reload, shutdown), control server.  |
 | `internal/logrotate`   | Copy-and-truncate rotation of service log files by size and age, optional gzip.                |
-| `internal/ctlproto`    | Wire protocol between zpinit and zpctl.                                                        |
+| `internal/ctlproto`    | Wire protocol between zpinit and zpctl, and the command reference both print as help.          |
 | `internal/resources`   | cgroup v1/v2 + /proc CPU/memory detection. Produces the `ZPINIT_CPU_*`/`ZPINIT_MEMORY_BYTES` env vars. |
 
 ## Per-service state machine

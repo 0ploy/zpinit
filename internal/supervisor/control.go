@@ -877,29 +877,12 @@ func readyReason(snap Status, hasProbe bool) string {
 	return "not ready"
 }
 
+// cmdHelp returns the command reference for a client that talks to
+// the socket directly. zpctl answers `help` locally from the same
+// source (ctlproto.HelpCommands) and adds its own options.
 func (s *ControlServer) cmdHelp() *ctlproto.Response {
-	return okBody("ok", []string{
-		"status [--verbose] [--json] [NAME...] list service states (no args = all)",
-		"start [--wait] NAME[/N]... start service(s); --wait blocks until ready",
-		"stop NAME[/N]...      stop service(s); 'all' for everything (container stays up)",
-		"restart [--wait] NAME[/N]... stop then start; --wait blocks until ready",
-		"pid [NAME[/N]]        PID of zpinit (no arg) or service replica",
-		"resolve NAME          print service's source TOML path + enabled state (JSON)",
-		"cat NAME...           print service's source TOML file as it is on disk",
-		"update [NAME...]      reload config and apply (= SIGHUP); NAME = scoped",
-		"reload                with no args: alias for update",
-		"reload NAME[/N]...    in-place reload (reload_signal/_command or full restart)",
-		"reread                dry-run config diff",
-		"ready [NAME[/N]...]   exit 0 iff selected services are Running and [ready] passed",
-		"tail [--follow] NAME[/N] dump file-logged stdout; --follow streams new lines",
-		"signal NAME[/N] SIG   send arbitrary signal to service's process group",
-		"shutdown              stop every service and exit PID 1 (ends the container)",
-		"help                  this list",
-		"",
-		"NAME refers to a service; for services declared with replicas > 1,",
-		"NAME selects every replica and NAME/N selects replica N (0..replicas-1).",
-		"Exit codes: 0 ok, 1 failed, 2 unreachable, 3 unknown service.",
-	})
+	sections := append(ctlproto.HelpCommands(), ctlproto.HelpTargets(), ctlproto.HelpExitCodes())
+	return okBody("ok", ctlproto.FormatHelp(sections))
 }
 
 // expandTargets resolves a list of zpctl args into the runners they
