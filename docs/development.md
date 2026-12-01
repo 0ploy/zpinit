@@ -10,7 +10,7 @@ CGO is disabled and the build uses `-trimpath` plus `-s -w`, producing
 a ~3 MB static binary. The version string is set from
 `git describe --tags --always --dirty`.
 
-Requires Go >= 1.26 (the `go` directive in `go.mod`). CI and the
+Requires Go >= 1.27 (the `go` directive in `go.mod`). CI and the
 release pipeline both install it via `setup-go` with
 `go-version-file: go.mod`, so bumping that one line moves every build.
 The runtime floor matters: zpinit relies on the Go 1.25+ container-
@@ -131,12 +131,12 @@ The `-race` build needs cgo, so for a race-checked Linux run mount the
 tree into a Go image instead:
 
 ```sh
-docker run --rm -v "$PWD":/src -w /src golang:1.26 go test -race ./...
+docker run --rm -v "$PWD":/src -w /src golang:1.27 go test -race ./...
 ```
 
 ## Linux dev environment (zdev)
 
-`.zdev/config.yaml` defines one service, `app`: the `golang:1.26`
+`.zdev/config.yaml` defines one service, `app`: the `golang:1.27`
 image with the repo synced to `/src` and the module and build caches
 in named volumes. It runs no server; its value is that it IS Linux, so
 `make integration` and the `//go:build linux` tests run there
