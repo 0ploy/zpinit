@@ -904,8 +904,8 @@ func readyReason(snap Status, hasProbe bool) string {
 // the socket directly. zpctl answers `help` locally from the same
 // source (ctlproto.HelpCommands) and adds its own options.
 func (s *ControlServer) cmdHelp() *ctlproto.Response {
-	sections := append(ctlproto.HelpCommands(), ctlproto.HelpTargets(), ctlproto.HelpExitCodes())
-	return okBody("ok", ctlproto.FormatHelp(sections))
+	body := append(ctlproto.FormatHelp(ctlproto.HelpCommands()), "")
+	return okBody("ok", append(body, ctlproto.FormatHelpNotes(ctlproto.HelpNotes())...))
 }
 
 // expandTargets resolves a list of zpctl args into the runners they

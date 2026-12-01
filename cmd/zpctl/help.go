@@ -8,34 +8,34 @@ import (
 	"github.com/0ploy/zpinit/internal/ctlproto"
 )
 
-const helpIntro = "Control the services of a running zpinit. Commands follow supervisorctl naming where possible."
-
 // helpLines returns zpctl's help. The command reference is the one the
 // daemon's own `help` verb prints (ctlproto.HelpCommands); zpctl adds
 // what only exists on the client side: its options and the supervisord
 // target spellings it translates before sending.
 func helpLines() []string {
-	targets := ctlproto.HelpTargets()
-	targets.Entries = append(targets.Entries,
-		ctlproto.HelpEntry{Name: "NAME:*, NAME:NAME", Text: "supervisord spellings of NAME."},
-		ctlproto.HelpEntry{Name: "NAME:NAME_N", Text: "supervisord spelling of NAME/N."},
-	)
-	options := ctlproto.HelpSection{Title: "Options", Entries: []ctlproto.HelpEntry{
-		{Name: "--socket PATH", Text: "Control socket of the zpinit to talk to. Default: $ZPINIT_SOCKET, else " + defaultSocket + "."},
-		{Name: "--color WHEN", Text: "Colour the output: auto (default), always or never. auto means on a terminal only, and not with NO_COLOR set or TERM=dumb. Also accepted after COMMAND."},
-		{Name: "--version", Text: "Print the version of zpctl and exit."},
-	}}
+	sections := append(ctlproto.HelpCommands(), ctlproto.HelpSection{
+		Title: "Options",
+		Entries: []ctlproto.HelpEntry{
+			{Name: "--socket PATH", Text: "Socket path ($ZPINIT_SOCKET, else " + defaultSocket + ")."},
+			{Name: "--color WHEN", Text: "Colour output: auto (terminal only), always, never."},
+			{Name: "--version", Text: "Print the version and exit."},
+		},
+	})
+	notes := ctlproto.HelpNotes()
+	notes[0].Text += " supervisord's NAME:* and NAME:NAME_N work too."
 
-	sections := ctlproto.HelpCommands()
-	sections = append(sections, targets, options, ctlproto.HelpExitCodes())
-
-	lines := []string{"Usage: zpctl [OPTIONS] COMMAND [ARGS...]", ""}
-	lines = append(lines, ctlproto.WrapText(helpIntro, ctlproto.HelpWidth)...)
+	lines := []string{
+		"Usage: zpctl [OPTIONS] COMMAND [ARGS...]",
+		"",
+		"Control the services of a running zpinit. Verbs follow supervisorctl.",
+		"",
+	}
+	lines = append(lines, ctlproto.FormatHelp(sections)...)
 	lines = append(lines, "")
-	return append(lines, ctlproto.FormatHelp(sections)...)
+	return append(lines, ctlproto.FormatHelpNotes(notes)...)
 }
 
-// printHelp writes the help to w, with bold headings when w takes
+// printHelp writes the help to w, with bold labels when w takes
 // colour.
 func printHelp(w io.Writer, color bool) {
 	for _, line := range helpLines() {
@@ -46,15 +46,22 @@ func printHelp(w io.Writer, color bool) {
 	}
 }
 
-// colorizeHelpLine makes a section heading bold. Headings are the
-// lines that start in the first column and end in a colon; the usage
-// line gets its "Usage:" label in bold.
+// colorizeHelpLine makes a label bold: the "Title:" of a section, and
+// the "Usage:" / "Targets:" / "Exit codes:" that opens a line of
+// prose. A label is letters and spaces, starts in the first column and
+// ends at the first colon; entries and continuation lines are indented
+// and the intro sentence has no colon, so none of them match.
 func colorizeHelpLine(line string) string {
-	if rest, ok := strings.CutPrefix(line, "Usage:"); ok {
-		return ansiBold + "Usage:" + ansiReset + rest
+	label, rest, ok := strings.Cut(line, ":")
+	if !ok || label == "" || (rest != "" && rest[0] != ' ') {
+		return line
 	}
-	if line != "" && line[0] != ' ' && strings.HasSuffix(line, ":") {
-		return ansiBold + line + ansiReset
+	for i := 0; i < len(label); i++ {
+		c := label[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		if !isLetter && (c != ' ' || i == 0) {
+			return line
+		}
 	}
-	return line
+	return ansiBold + label + ":" + ansiReset + rest
 }
