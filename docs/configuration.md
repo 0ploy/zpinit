@@ -419,7 +419,10 @@ max_consecutive_crashes = 5
 on_boot_failure = "fail"
 
 # Graceful stop. Falls back to globals if unset. Any standard signal
-# name, with or without the SIG prefix.
+# name, with or without the SIG prefix. On container stop the service
+# files are stopped one after another, so the runtime's grace period
+# has to cover their sum: see "Shutdown time and the runtime's grace
+# period" below.
 stop_signal  = "TERM"   # or "INT", "QUIT", "USR1", "HUP", "PWR", ...
 stop_timeout = "10s"
 
@@ -543,6 +546,31 @@ container up", which is a legitimate combination and not a
 contradiction. `on_timeout = "continue"` makes the probe advisory, and
 then `on_boot_failure` never comes up for the probe (the service can
 still fail boot by dying before it is ready).
+
+## Shutdown time and the runtime's grace period
+
+On a stop signal zpinit stops the service files **one after another**,
+in reverse filename order, so that a service drains while the ones it
+depends on are still up. Each file gets its own `stop_timeout` before
+SIGKILL; the replicas of one file are stopped together.
+
+The container runtime has its own deadline, and it does not know about
+any of this: `docker stop` waits 10 seconds by default
+(`-t` / `stop_grace_period` in Compose), Kubernetes 30
+(`terminationGracePeriodSeconds`). When it expires the runtime
+SIGKILLs zpinit, and every service that was still draining or had not
+been signalled yet dies with it, uncleanly.
+
+So set the runtime's grace period to at least the time your services
+need **in sum**, not the longest one. With `10_redis`, `20_php-fpm` and
+`30_nginx`, where nginx drains for 8s and php-fpm for 5s, a 10s grace
+kills php-fpm mid-drain and redis without a signal; the grace period
+has to be 13s plus what redis itself needs. `zpinit --plan` prints the
+upper bound (every service using its full `stop_timeout`, plus 5s each
+to reap); the real figure is usually far lower.
+
+supervisord and PM2 signal all their processes at once, so an image
+migrated from either can need a longer grace period than it had.
 
 ## `entrypoint.d/`
 

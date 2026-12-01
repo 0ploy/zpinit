@@ -54,6 +54,19 @@ as unverified — pin `replicas` to a static number instead of `"auto"`,
 and set any heap or worker-pool size explicitly rather than deriving it
 from `ZPINIT_CPU_COUNT`.
 
+**The same symptom without the warning.** zpinit reads the limits of
+the container's own cgroup only. A limit that is set one level up is
+not visible there: an ECS task-level CPU or memory size with no
+container-level value, Kubernetes pod-level resources on a container
+without limits of its own, a limit on an LXC parent. The container's
+`cpu.max` and `memory.max` then read `max`, detection falls through to
+`/proc`, and the figures describe the machine underneath, with the
+cgroup correctly resolved and nothing to warn about. `cat /sys/fs/cgroup/cpu.max
+/sys/fs/cgroup/memory.max` showing `max` confirms it. Inside the
+container the parent's limit usually cannot be read at all, so the fix
+is on the outside: give the container its own limits, or pin `replicas`
+and size heaps explicitly as above.
+
 ## `ZPINIT_CPU_COUNT` never changes after a quota update
 
 **Symptom.** `docker update --cpus` (or a Kubernetes in-place resize)
@@ -155,9 +168,53 @@ Two other possibilities: the service has `reloadable = false` (logged as
 with `.` or ends in `.disabled`, both of which the loader skips
 silently.
 
+## Services are killed on `docker stop` instead of shutting down cleanly
+
+**Symptom.** The container exits with 137, takes exactly the runtime's
+grace period to stop (10s for Docker, 30s for Kubernetes), and services
+late in the shutdown order show unclean-shutdown traces on the next
+start (redis replaying its AOF, a database recovering). The zpinit log
+ends in the middle of the teardown, with no `stop_timeout exceeded`
+line.
+
+**Why.** zpinit stops the service files one after another, in reverse
+filename order, each with its own `stop_timeout`. The runtime's grace
+period covers the whole container. When it runs out, the runtime
+SIGKILLs zpinit, and whatever was still draining or had not been
+signalled yet is killed with it.
+
+**Check.** `zpinit --plan` prints `shutdown: up to ...`, the upper
+bound for the configured services. Compare it, or better the time your
+services really take, with `docker stop -t` / `stop_grace_period` /
+`terminationGracePeriodSeconds`.
+
+**Fix.** Raise the runtime's grace period to cover the sum, or shorten
+the `stop_timeout` of services that do not need the default. See
+[configuration.md](configuration.md#shutdown-time-and-the-runtimes-grace-period).
+
+## A process keeps running after its service was stopped
+
+**Symptom.** `zpctl stop NAME` reports the service STOPPED (or it shows
+EXITED right after boot), but its process is still there in `ps`, now
+a child of PID 1. A restart starts a second copy next to it, often
+failing with `address already in use`.
+
+**Why.** zpinit signals a service's process group. A process that
+leaves the group is out of reach: one started through `setsid`, or a
+daemon that forks into the background and detaches into a session of
+its own. What zpinit supervises is then only the short launcher, and
+the real process is an orphan nobody stops until the container exits.
+
+**Check.** `ps -eo pid,ppid,pgid,sid,args`: the process has a PGID and
+SID of its own rather than the service's PID.
+
+**Fix.** Run the service in the foreground and let zpinit be the
+supervisor: `nginx -g 'daemon off;'`, `php-fpm -F`, `redis-server
+--daemonize no`, `sshd -D`. Drop `setsid` from service commands.
+
 ## A service will not die on stop
 
-**Symptom.** `zpctl stop` hangs; the log shows
+**Symptom.** The service stays in STOPPING; the log shows
 `stop_timeout exceeded; escalating to SIGKILL` and then
 `service did not terminate even after SIGKILL escalation`.
 

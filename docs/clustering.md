@@ -149,6 +149,14 @@ was `CMD ["pm2-runtime", "start", "ecosystem.config.js"]` becomes
 `ENTRYPOINT ["zpinit"]` with no CMD — manage-services mode in the
 [README](../README.md).
 
+One thing to re-check after the move: PM2 signals every app at once on
+shutdown, zpinit stops service files one after another (the replicas
+of one file together). If the image runs several service files, the
+container's stop grace period (`docker stop -t`,
+`terminationGracePeriodSeconds`) has to cover the sum of their drain
+times. See
+[configuration.md](configuration.md#shutdown-time-and-the-runtimes-grace-period).
+
 ## Operator commands for replicated services
 
 `zpctl` accepts both bare service names and `svc/N`:

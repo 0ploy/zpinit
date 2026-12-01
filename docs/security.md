@@ -101,6 +101,8 @@ UID** (and by root).
 This is a property of the Linux process model, not a zpinit-specific
 weakness. Implications:
 
+- `zpinit --plan` prints every `[env]` value in clear text. Running
+  it in CI puts whatever is in `[env]` into the job log.
 - Do not put secrets in `[env]` if other processes inside the
   container, running under the same UID, should not see them. A second
   service in the same TOML, or a `docker exec` shell as the same user,

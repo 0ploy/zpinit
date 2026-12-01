@@ -16,6 +16,13 @@
   `NO_COLOR` and `TERM=dumb` turn it off. Note that `docker exec -t`
   counts as a terminal.
 
+- **`zpinit --plan` prints how long a shutdown can take.** A
+  `shutdown: up to ...` line gives the upper bound for the configured
+  services, which are stopped one after another. The runtime's stop
+  grace period (`docker stop -t`, `terminationGracePeriodSeconds`) has
+  to cover the time the services need in sum, or it kills zpinit
+  mid-shutdown; `docs/configuration.md` now explains how to size it.
+
 ### Changed
 
 - **An unknown key in `zpinit.toml` no longer stops zpinit from

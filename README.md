@@ -479,7 +479,12 @@ expands per-replica log paths, and prints the resolved boot plan
 that would have been used. No exec, no spawn, no entrypoint.d
 execution. CI scripts can diff this output across image versions
 to catch unexpected boot-plan drift; operators new to a config
-get one place to see what's actually going to happen.
+get one place to see what's actually going to happen. It ends with
+the upper bound for a shutdown, the figure the runtime's stop grace
+period has to be sized against (see
+[configuration.md](docs/configuration.md#shutdown-time-and-the-runtimes-grace-period)).
+`[env]` values are printed as they are, so a plan in a CI log shows
+whatever was put there.
 
 `--doctor` extends `--check-config` with runtime checks: it resolves
 each `command[0]` on PATH (or as an absolute path), surfaces runtime
