@@ -15,7 +15,7 @@ func TestCmdHelp(t *testing.T) {
 		t.Fatalf("help code = %d, want 0", resp.Code)
 	}
 	body := strings.Join(resp.Body, "\n")
-	for _, want := range []string{"Services:", "Inspect:", "Configuration:", "Supervisor:", "Targets:", "Exit codes:", "  shutdown ", "  reread "} {
+	for _, want := range []string{"Services:", "Inspect:", "Configuration:", "Supervisor:", "Targets: ", "Exit codes: ", "  shutdown ", "  reread "} {
 		if !strings.Contains(body, want) {
 			t.Errorf("help body does not contain %q", want)
 		}

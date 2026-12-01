@@ -5,36 +5,27 @@ import (
 	"testing"
 )
 
-func allHelpSections() []HelpSection {
-	return append(HelpCommands(), HelpTargets(), HelpExitCodes())
-}
-
-// The point of rendering help from data is a uniform layout. This
-// fails when a new entry is too wide for the name column (its
-// description would start on a line of its own) or leaves an empty
-// description.
+// The point of rendering help from data is a uniform, short layout:
+// one line per command. This fails when a new entry is too wide for
+// the name column or its description does not fit the rest of the
+// line. Shorten the text; the long form belongs in the README.
 func TestHelpLayout(t *testing.T) {
-	for _, s := range allHelpSections() {
+	for _, s := range HelpCommands() {
 		if s.Title == "" || len(s.Entries) == 0 {
 			t.Errorf("section %q: needs a title and at least one entry", s.Title)
 		}
 		for _, e := range s.Entries {
-			check := func(name, text string) {
-				if len(name) > helpTextCol-2 {
-					t.Errorf("%q is %d columns wide, the name column holds %d", name, len(name), helpTextCol-2)
-				}
-				if strings.TrimSpace(text) == "" {
-					t.Errorf("%q has no description", name)
-				}
+			if n := len(helpEntryIndent + e.Name); n > helpTextCol-2 {
+				t.Errorf("%q is %d columns wide with its indent, the name column holds %d", e.Name, n, helpTextCol-2)
 			}
-			check(helpEntryIndent+e.Name, e.Text)
-			for _, f := range e.Flags {
-				check(helpFlagIndent+f.Name, f.Text)
+			if e.Text == "" || len(e.Text) > HelpWidth-helpTextCol {
+				t.Errorf("%q: description is %d columns, want 1..%d: %q", e.Name, len(e.Text), HelpWidth-helpTextCol, e.Text)
 			}
 		}
 	}
 
-	for _, line := range FormatHelp(allHelpSections()) {
+	lines := append(FormatHelp(HelpCommands()), FormatHelpNotes(HelpNotes())...)
+	for _, line := range lines {
 		if len(line) > HelpWidth {
 			t.Errorf("line is %d columns, limit %d: %q", len(line), HelpWidth, line)
 		}
@@ -47,32 +38,53 @@ func TestHelpLayout(t *testing.T) {
 	}
 }
 
-// Every description, first line or continuation, starts in the same
-// column.
-func TestFormatHelpAlignsDescriptions(t *testing.T) {
+func TestFormatHelp(t *testing.T) {
 	got := FormatHelp([]HelpSection{
 		{Title: "One", Entries: []HelpEntry{
-			{Name: "short", Text: "Short text.",
-				Flags: []HelpEntry{{Name: "--flag", Text: "Flag text."}}},
-			{Name: "wraps", Text: strings.Repeat("word ", 20)},
+			{Name: "short", Text: "Short text."},
+			{Name: "exactly-fills-the-col", Text: "Still aligned."},
 		}},
 		{Title: "Two", Entries: []HelpEntry{
-			{Name: "a-name-that-is-wider-than-its-column", Text: "Own line."},
+			{Name: "a-name-that-is-wider-than-its-column", Text: "Two spaces."},
 		}},
 	})
 	want := []string{
 		"One:",
 		"  short                   Short text.",
-		"      --flag              Flag text.",
-		"  wraps                   word word word word word word word word word word word",
-		"                          word word word word word word word word word",
+		"  exactly-fills-the-col   Still aligned.",
 		"",
 		"Two:",
-		"  a-name-that-is-wider-than-its-column",
-		"                          Own line.",
+		"  a-name-that-is-wider-than-its-column  Two spaces.",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// Continuation lines are indented, so only a label starts in the
+// first column. zpctl relies on that to find the labels it makes bold.
+func TestFormatHelpNotes(t *testing.T) {
+	got := FormatHelpNotes([]HelpNote{
+		{Label: "Long", Text: strings.TrimSpace(strings.Repeat("word ", 20))},
+		{Label: "Short", Text: "fits."},
+	})
+	want := []string{
+		"Long: word word word word word word word word word word word word word word",
+		"  word word word word word word",
+		"Short: fits.",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// The exit codes are generated from the constants, so the numbers in
+// the help cannot drift from the ones zpctl exits with.
+func TestHelpNotesExitCodes(t *testing.T) {
+	notes := HelpNotes()
+	last := notes[len(notes)-1]
+	if last.Label != "Exit codes" || last.Text != "0 ok, 1 failed, 2 zpinit unreachable, 3 unknown service." {
+		t.Errorf("exit code note = %+v", last)
 	}
 }
 
@@ -94,21 +106,5 @@ func TestWrapText(t *testing.T) {
 		if strings.Join(got, "|") != strings.Join(c.want, "|") {
 			t.Errorf("WrapText(%q, %d) = %q, want %q", c.text, c.width, got, c.want)
 		}
-	}
-}
-
-// The exit code rows are generated from the constants, so the numbers
-// in the help cannot drift from the ones zpctl exits with.
-func TestHelpExitCodesMatchConstants(t *testing.T) {
-	got := strings.Join(FormatHelp([]HelpSection{HelpExitCodes()}), "\n")
-	want := strings.Join([]string{
-		"Exit codes:",
-		"  0                       Success.",
-		"  1                       The operation failed.",
-		"  2                       zpinit is not reachable.",
-		"  3                       Unknown service.",
-	}, "\n")
-	if got != want {
-		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
 }

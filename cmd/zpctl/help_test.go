@@ -15,11 +15,11 @@ func TestHelpLines(t *testing.T) {
 	}
 	text := strings.Join(lines, "\n")
 
-	// Sections in reading order: what to run, how to name things,
-	// then the reference material.
+	// Sections in reading order: what to run, then the reference
+	// material.
 	pos := -1
-	for _, title := range []string{"Services:", "Inspect:", "Configuration:", "Supervisor:", "Targets:", "Options:", "Exit codes:"} {
-		i := strings.Index(text, "\n"+title+"\n")
+	for _, title := range []string{"Services:\n", "Inspect:\n", "Configuration:\n", "Supervisor:\n", "Options:\n", "Targets: ", "Exit codes: "} {
+		i := strings.Index(text, "\n"+title)
 		if i < 0 {
 			t.Errorf("section %q missing", title)
 			continue
@@ -31,7 +31,7 @@ func TestHelpLines(t *testing.T) {
 	}
 
 	// What only the client knows must be in its help.
-	for _, want := range []string{"--socket PATH", defaultSocket, "$ZPINIT_SOCKET", "--color WHEN", "NO_COLOR", "--version", "NAME:NAME_N"} {
+	for _, want := range []string{"--socket PATH", defaultSocket, "$ZPINIT_SOCKET", "--color WHEN", "--version", "NAME:NAME_N"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("help does not mention %q", want)
 		}
@@ -45,17 +45,27 @@ func TestHelpLines(t *testing.T) {
 			t.Errorf("trailing space: %q", line)
 		}
 	}
+
+	// The help has to fit a terminal window without scrolling. It was
+	// 44 lines before it was grouped; do not let it grow back.
+	if len(lines) > 40 {
+		t.Errorf("help is %d lines, limit 40", len(lines))
+	}
 }
 
 func TestColorizeHelpLine(t *testing.T) {
 	cases := []struct{ line, want string }{
 		{"Usage: zpctl [OPTIONS] COMMAND [ARGS...]", ansiBold + "Usage:" + ansiReset + " zpctl [OPTIONS] COMMAND [ARGS...]"},
 		{"Services:", ansiBold + "Services:" + ansiReset},
-		{"Exit codes:", ansiBold + "Exit codes:" + ansiReset},
+		{"Exit codes: 0 ok, 1 failed", ansiBold + "Exit codes:" + ansiReset + " 0 ok, 1 failed"},
+		{"Targets: NAME is a service", ansiBold + "Targets:" + ansiReset + " NAME is a service"},
 		{"  start NAME[/N]...       Start services.", "  start NAME[/N]...       Start services."},
-		// A wrapped description may end in a colon; it is indented.
-		{"                          With NAME:", "                          With NAME:"},
-		{"where possible.", "where possible."},
+		{"  reload                  Without NAME: same as update.", "  reload                  Without NAME: same as update."},
+		// Continuation lines of a note are indented, even when they
+		// contain a colon.
+		{"  service. supervisord's NAME:* and NAME:NAME_N work too.", "  service. supervisord's NAME:* and NAME:NAME_N work too."},
+		{"Control the services of a running zpinit.", "Control the services of a running zpinit."},
+		{"NAME:* is not a label", "NAME:* is not a label"},
 		{"", ""},
 	}
 	for _, c := range cases {
@@ -81,7 +91,7 @@ func TestPrintHelp(t *testing.T) {
 	if stripped != plain.String() {
 		t.Error("coloured help differs from the plain one beyond escape codes")
 	}
-	// One bold span per section heading, plus the usage label.
+	// Usage, five sections, two notes.
 	if got, want := strings.Count(colored.String(), ansiBold), 8; got != want {
 		t.Errorf("%d bold spans, want %d", got, want)
 	}

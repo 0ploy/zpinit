@@ -18,10 +18,10 @@
 
 ### Changed
 
-- **`zpctl help` is grouped and goes to stdout.** Commands are sorted
-  into sections (services, inspect, configuration, supervisor) with
-  their flags listed below them, followed by targets, options and exit
-  codes, in one aligned layout. `zpctl help`, `-h` and `--help` now
+- **`zpctl help` is grouped, shorter, and goes to stdout.** Commands
+  are sorted into sections (services, inspect, configuration,
+  supervisor), one line each in one aligned column, followed by the
+  options, targets and exit codes. `zpctl help`, `-h` and `--help` now
   print to stdout, so `zpctl help | less` works; `zpctl` without a
   command still prints the help to stderr and exits 1. A mistyped
   option prints a one-line error and a pointer to `zpctl help` instead
