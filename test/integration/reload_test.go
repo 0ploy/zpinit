@@ -483,3 +483,44 @@ func waitForRunningPIDChange(zpctl func(args ...string) (string, int), name, old
 	}
 	return false
 }
+
+// A second zpinit started against a socket a running supervisor owns
+// must exit before entrypoint.d and leave that supervisor reachable.
+func TestSecondSupervisorRefused(t *testing.T) {
+	cfg := t.TempDir()
+	socket := filepath.Join(t.TempDir(), "zpinit.sock")
+	ran := filepath.Join(t.TempDir(), "entrypoint.ran")
+
+	writeFile(t, filepath.Join(cfg, "zpinit.toml"), fmt.Sprintf(`
+control_socket = "%s"
+`, socket))
+	writeExec(t, filepath.Join(cfg, "entrypoint.d", "10-mark.sh"), fmt.Sprintf("#!/bin/sh\necho run >> %s\n", ran))
+	writeFile(t, filepath.Join(cfg, "services", "10_app.toml"), `
+command = ["/bin/sh", "-c", "while true; do sleep 1; done"]
+restart = "always"
+stop_timeout = "1s"
+`)
+
+	zp, _ := startZpinit(t, cfg, socket)
+	defer stopZpinit(t, zp)
+	zpctl := zpctlRunner(t, socket)
+	if !waitForRunning(zpctl, "app", 5*time.Second) {
+		t.Fatal("app never reached RUNNING")
+	}
+
+	res := runZpinit(t, map[string]string{"ZPINIT_ENV_FILE": filepath.Join(t.TempDir(), "env")}, "--config", cfg)
+	if res.exitCode != 1 || !strings.Contains(res.stderr, "already running") {
+		t.Fatalf("second zpinit: exit %d, stderr:\n%s", res.exitCode, res.stderr)
+	}
+
+	data, err := os.ReadFile(ran)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), "run"); n != 1 {
+		t.Errorf("entrypoint.d ran %d times, want 1", n)
+	}
+	if out, code := zpctl("status"); code != 0 || !strings.Contains(out, "RUNNING") {
+		t.Errorf("first supervisor unreachable after the refused start: exit %d\n%s", code, out)
+	}
+}

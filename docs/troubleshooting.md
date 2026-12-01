@@ -191,6 +191,32 @@ with PID 1 via `Pdeathsig` when the container exits.
 - **Still booting.** The socket comes up before services finish
   booting, but very early requests that add services are refused with
   `supervisor is not running yet`. Retry.
+- **A second zpinit removed the socket (0.10.0 and older).** Running
+  `zpinit` by hand in a container where it is already PID 1 replaced
+  the socket and deleted it again on exit. The supervisor keeps
+  running and still reacts to signals (`kill -HUP 1` reloads), but
+  `zpctl` only works again after a container restart. Newer versions
+  refuse the second start (see below), but only when the running
+  supervisor is itself new enough to hold the lock.
+
+## `zpinit: already running`
+
+**Symptom.** `zpinit` exits with status 1 and `already running:
+another zpinit holds /run/zpinit.sock.lock`.
+
+**Why.** zpinit was started without a command while another instance
+is supervising on the same control socket, usually by typing `zpinit`
+in a shell inside the container. A second supervisor would rerun
+`entrypoint.d`, start every service again, and cut the first one off
+from `zpctl`, so it stops before doing any of that. The supervisor
+holds a kernel lock on `<control_socket>.lock` for as long as it
+runs; the lock is released when the process dies, so a leftover lock
+file never blocks a start.
+
+**Fix.** Use `zpctl` to talk to the running supervisor. To look at the
+configuration without starting anything, use `zpinit --plan`,
+`zpinit --check-config DIR` or `zpinit --doctor`. Two supervisors on
+purpose need distinct `control_socket` paths.
 
 ## `zpctl status` shows EXITED, not STOPPED
 
