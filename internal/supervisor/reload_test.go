@@ -293,6 +293,101 @@ func TestOnResourceChange_FiltersByDimension(t *testing.T) {
 	}
 }
 
+// reloadable = false protects a service from restarts zpinit decides on
+// by itself. The resource fanout must honour it where its reload would
+// BE a restart (no reload_signal, no reload_command), and must keep
+// delivering an in-place reload, which is not one.
+func TestOnResourceChange_ReloadableFalseIsNotRestarted(t *testing.T) {
+	no := false
+	base := func(name, file string) config.Service {
+		return config.Service{
+			Name: name, Filename: file,
+			Command:        []string{"x"},
+			Restart:        config.RestartAlways,
+			StopSignal:     "TERM",
+			StopTimeout:    config.Duration(500 * time.Millisecond),
+			ReloadOnChange: []string{resources.DimCPU},
+		}
+	}
+	pinned := base("pinned", "10_pinned.toml") // reloadable=false, restart fallback
+	pinned.Reloadable = &no
+	pinnedHUP := base("pinnedhup", "20_pinnedhup.toml") // reloadable=false, in-place reload
+	pinnedHUP.Reloadable = &no
+	pinnedHUP.ReloadSignal = "HUP"
+	normal := base("normal", "30_normal.toml") // default: restart fallback applies
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	clk := newFakeClock(time.Unix(0, 0))
+	o := &Orchestrator{
+		log:   log,
+		clock: clk,
+		cfg: &config.Config{
+			Services: []config.Service{pinned, pinnedHUP, normal},
+			Globals:  config.Globals{ExitCodeFrom: "default"},
+		},
+	}
+	var runners []*Runner
+	procs := map[string]*fakeProcess{}
+	for i, svc := range o.cfg.Services {
+		p := newFakeProcess(1000 + i)
+		procs[svc.Name] = p
+		first := true
+		spawn := func(config.Service, []string) (Process, error) {
+			if first {
+				first = false
+				return p, nil
+			}
+			return newFakeProcess(2000 + i), nil
+		}
+		r := NewRunner(svc, nil, 0, spawn, clk, log)
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		go r.Run(ctx)
+		if err := r.StartCtx(ctx); err != nil {
+			t.Fatalf("start %s: %v", svc.Name, err)
+		}
+		runners = append(runners, r)
+	}
+	o.mu.Lock()
+	o.runners = runners
+	o.runnerCtx = context.Background()
+	o.mu.Unlock()
+	if !waitFor(time.Second, func() bool {
+		for _, r := range runners {
+			if r.State() != StateRunning {
+				return false
+			}
+		}
+		return true
+	}) {
+		t.Fatal("services never reached Running")
+	}
+
+	o.OnResourceChange(resources.Change{
+		Snapshot:   resources.Snapshot{CPUQuota: 4.0, CPUCount: 4, MemoryBytes: 1 << 30},
+		Dimensions: []string{resources.DimCPU},
+	})
+
+	// The two that must be touched: HUP in place, TERM for the restart.
+	if got := waitSignals(t, procs["pinnedhup"], 1, time.Second); got[0] != syscall.SIGHUP {
+		t.Errorf("pinnedhup got %v, want HUP (in-place reload is not a restart)", got)
+	}
+	if got := waitSignals(t, procs["normal"], 1, time.Second); got[0] != syscall.SIGTERM {
+		t.Errorf("normal got %v, want TERM (restart fallback)", got)
+	}
+	procs["normal"].pushExit(reaper.ExitInfo{Signaled: true, Signal: syscall.SIGTERM})
+
+	// The fanout is one goroutine walking the groups in filename
+	// order, and pinned sorts first: by the time the two above were
+	// signalled, a restart of pinned would have been issued already.
+	if got := procs["pinned"].signalsReceived(); len(got) != 0 {
+		t.Errorf("pinned (reloadable=false, no reload_signal/command) was signalled: %v", got)
+	}
+	if st := runners[0].State(); st != StateRunning {
+		t.Errorf("pinned state = %s, want it left RUNNING", st)
+	}
+}
+
 func waitFor(timeout time.Duration, pred func() bool) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {

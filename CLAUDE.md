@@ -479,6 +479,23 @@ than moving a tag that is already pulled.
   `ZPINIT_MEMORY_BYTES` values are fixed at boot-time detection, so
   `OnResourceChange`'s baseEnv recompose never runs.
 
+- The watcher and the orchestrator each hold a snapshot, and nothing
+  but two rules keeps them equal. `Watcher.Start` takes the
+  ORCHESTRATOR's snapshot as baseline (`orch.CurrentSnapshot()`) and
+  observes once at loop start; never prime it from a fresh `Detect`,
+  or a lazily started watcher adopts limits the orchestrator never
+  saw and stays silent. And a `Change` received from the subscription
+  is only a wake-up: `syncResources` (cmd/zpinit) re-reads
+  `watcher.Current()` and computes the dimensions against what the
+  orchestrator has applied, because the cap-1 channel drops commits
+  made while `OnResourceChange` is blocked in a scale-down. Don't
+  dispatch the received `Change` directly.
+
+- `Snapshot.MemoryBytes == 0` means unlimited or undetected, so
+  nothing may compute its way down to 0. `WithReserves` leaves a
+  `reserve_memory` at or above the limit unapplied (callers warn via
+  `ReserveExceedsMemory`); don't "fix" that into a floor.
+
 - Detection resolves THIS process's cgroup from `/proc/self/cgroup` +
   `/proc/self/mountinfo` (`resolveCgroupLayout`); the cgroupfs mount
   root is NOT the container's cgroup under `--cgroupns=host`, with the

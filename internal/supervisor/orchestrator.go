@@ -203,6 +203,17 @@ func (o *Orchestrator) SetCurrentSnapshot(snap resources.Snapshot) {
 	o.mu.Unlock()
 }
 
+// CurrentSnapshot returns the resource Snapshot the orchestrator is
+// acting on: the boot detection, or the last one OnResourceChange
+// applied. The resource watcher starts from it and main.go's dispatch
+// loop compares it with the watcher's latest commit, so the two can
+// never drift apart unnoticed.
+func (o *Orchestrator) CurrentSnapshot() resources.Snapshot {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return o.currentSnapshot
+}
+
 // SetResourceEnv records the current detected resource env vars,
 // recomputes the orchestrator's baseEnv, and pushes the new slice
 // into every live Runner. Each runner caches its own baseEnv at

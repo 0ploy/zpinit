@@ -45,7 +45,7 @@ func TestWatcher_InotifyWakesAreRateLimited(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		w.Start(ctx)
+		w.Start(ctx, primed(w))
 		synctest.Wait()
 
 		const burst = 50
@@ -54,11 +54,11 @@ func TestWatcher_InotifyWakesAreRateLimited(t *testing.T) {
 		}
 		synctest.Wait()
 
-		// 1 arm before the select loop + 1 for the first wake (the
-		// cooldown window had not opened yet). The other 49 are folded
-		// into the single deferred observation that has not fired yet.
+		// 1 observation at start + 1 for the first wake (the cooldown
+		// window had not opened yet). The other 49 are folded into the
+		// single deferred observation that has not fired yet.
 		if got := fn.rearms.Load(); got != 2 {
-			t.Fatalf("observations during the burst = %d, want 2 (1 initial arm + 1 wake); %d wakes were sent",
+			t.Fatalf("observations during the burst = %d, want 2 (1 at start + 1 wake); %d wakes were sent",
 				got, burst)
 		}
 
@@ -87,7 +87,7 @@ func TestWatcher_CooldownDefersButDoesNotDropAChange(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		w.Start(ctx)
+		w.Start(ctx, primed(w))
 		synctest.Wait()
 
 		// Burn the cooldown window with a wake that carries no change,

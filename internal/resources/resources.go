@@ -145,14 +145,21 @@ func cgroupLimitPaths(l cgroupLayout) []string {
 // WithReserves returns a snapshot reduced by the operator-configured
 // reservations. Reserves below zero are clamped; CPU below 1 floor is
 // also clamped (we always advertise at least one CPU to children).
+//
+// A memory reserve that would consume the whole detected limit is NOT
+// applied (see ReserveExceedsMemory): the result would be 0, and 0 is
+// the "unlimited or undetected" sentinel of ZPINIT_MEMORY_BYTES. A
+// 256 MiB container under a fleet-wide 512 MiB reserve must not tell
+// its services that memory is unlimited. Any positive floor would be
+// an invented number; the real limit is the only honest answer left.
 func (s Snapshot) WithReserves(reserveCPU float64, reserveMemory uint64) Snapshot {
 	cpu := s.CPUQuota - reserveCPU
 	if cpu < 0 {
 		cpu = 0
 	}
-	var mem uint64
-	if s.MemoryBytes > reserveMemory {
-		mem = s.MemoryBytes - reserveMemory
+	mem := s.MemoryBytes
+	if mem > reserveMemory {
+		mem -= reserveMemory
 	}
 	return Snapshot{
 		CPUQuota:       cpu,
@@ -160,6 +167,21 @@ func (s Snapshot) WithReserves(reserveCPU float64, reserveMemory uint64) Snapsho
 		MemoryBytes:    mem,
 		CgroupResolved: s.CgroupResolved,
 	}
+}
+
+// ReserveExceedsMemory reports whether reserveMemory is as large as
+// the memory limit in s (a raw Detect result, before WithReserves) or
+// larger. WithReserves leaves the limit unreduced in that case;
+// callers use this to tell the operator.
+func ReserveExceedsMemory(s Snapshot, reserveMemory uint64) bool {
+	return s.MemoryBytes > 0 && reserveMemory >= s.MemoryBytes
+}
+
+// ChangedDimensions lists the resource dimensions whose exposed value
+// differs between prev and next (see Change.Dimensions). Empty means
+// the two snapshots look the same to every service.
+func ChangedDimensions(prev, next Snapshot) []string {
+	return changedDimensions(prev, next)
 }
 
 // EnvVars renders the snapshot as the three canonical env keys that

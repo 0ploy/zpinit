@@ -314,3 +314,82 @@ func stateOfRow(status, name string) string {
 	}
 	return ""
 }
+
+// A container boots with static services only, so the resource watcher
+// is off. Its CPU limit is then lowered (`docker update --cpus`), and
+// later a reload adds the first `replicas = "auto"` service. That
+// reload resolves the replica count from the boot-time detection; the
+// watcher it starts must notice that the limits have moved since and
+// correct the count. It used to adopt the new limits as its baseline
+// and stay silent, leaving 8 replicas in a 2-CPU container for good.
+func TestAutoReplicasAddedByReloadCatchUpWithChangedLimits(t *testing.T) {
+	cfg := t.TempDir()
+	socket := filepath.Join(t.TempDir(), "zpinit.sock")
+	cgroup := t.TempDir()
+	proc := t.TempDir()
+	writeFile(t, filepath.Join(cfg, "zpinit.toml"), fmt.Sprintf(`
+control_socket = %q
+
+[resources]
+scale_up_after = "200ms"
+scale_down_after = "300ms"
+`, socket))
+	writeFile(t, filepath.Join(cfg, "services", "10_static.toml"), `
+command = ["/bin/sh", "-c", "sleep 30"]
+restart = "always"
+stop_timeout = "1s"
+`)
+	// 8 CPUs at boot. /proc reports 16 so the cgroup quota is the
+	// binding source whatever machine runs the test.
+	var cpuinfo strings.Builder
+	for i := 0; i < 16; i++ {
+		fmt.Fprintf(&cpuinfo, "processor\t: %d\nvendor_id\t: Test\n\n", i)
+	}
+	writeFile(t, filepath.Join(proc, "cpuinfo"), cpuinfo.String())
+	writeFile(t, filepath.Join(proc, "meminfo"), "MemTotal:       16777216 kB\n")
+	writeFile(t, filepath.Join(cgroup, "cpu.max"), "800000 100000\n")
+	writeFile(t, filepath.Join(cgroup, "memory.max"), "1073741824\n")
+
+	zp, stderr := startZpinitWithEnv(t, cfg, socket, map[string]string{
+		"ZPINIT_CGROUP_ROOT": cgroup,
+		"ZPINIT_PROC_ROOT":   proc,
+	})
+	defer stopZpinit(t, zp)
+	zpctl := zpctlRunner(t, socket)
+	if !waitForRunning(zpctl, "static", 3*time.Second) {
+		t.Fatalf("static never RUNNING\nstderr:\n%s", stderr.String())
+	}
+
+	// The limit drops while nothing is watching.
+	writeFile(t, filepath.Join(cgroup, "cpu.max"), "200000 100000\n")
+
+	writeFile(t, filepath.Join(cfg, "services", "20_pool.toml"), `
+command = ["/bin/sh", "-c", "sleep 30"]
+replicas = "auto"
+reload_on_change = []
+restart = "always"
+stop_timeout = "1s"
+`)
+	if out, code := zpctl("update"); code != 0 {
+		t.Fatalf("update exit %d:\n%s", code, out)
+	}
+
+	count := func() int {
+		out, _ := zpctl("status")
+		n := 0
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasPrefix(line, "pool/") {
+				n++
+			}
+		}
+		return n
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && count() != 2 {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got := count(); got != 2 {
+		out, _ := zpctl("status")
+		t.Fatalf("pool has %d replicas, want 2 (the CPU limit now in force):\n%s\nstderr:\n%s", got, out, stderr.String())
+	}
+}

@@ -204,20 +204,43 @@ func (o *Orchestrator) OnResourceChange(change resources.Change) {
 
 	o.mu.RLock()
 	var affected []*Runner
+	keptAlone := map[string]struct{}{}
 	for _, r := range o.runners {
 		cfg := r.Cfg()
 		if len(cfg.ReloadOnChange) == 0 {
 			continue
 		}
+		subscribed := false
 		for _, want := range cfg.ReloadOnChange {
 			if _, ok := dimset[want]; ok {
-				affected = append(affected, r)
+				subscribed = true
 				break
 			}
 		}
+		if !subscribed {
+			continue
+		}
+		// reloadable = false means "never restart this service on
+		// zpinit's own initiative", and the reload diff honours that
+		// for every restart trigger. The fanout has to as well: a
+		// service with neither reload_signal nor reload_command is
+		// reloaded by a full restart, and `replicas = "auto"` gets
+		// reload_on_change implicitly, so auto + reloadable = false
+		// was restarted on every quota change. An in-place reload
+		// (signal or command) is not a restart and still runs.
+		if !cfg.IsReloadable() && cfg.ReloadSignal == "" && len(cfg.ReloadCommand) == 0 {
+			keptAlone[cfg.Name] = struct{}{}
+			continue
+		}
+		affected = append(affected, r)
 	}
 	parent := o.runnerCtx
 	o.mu.RUnlock()
+
+	for name := range keptAlone {
+		o.log.Info("resource change: reloadable=false and no reload_signal/reload_command; not restarting, service keeps its old env",
+			"service", name, "dimensions", change.Dimensions)
+	}
 
 	if len(affected) == 0 {
 		return
