@@ -18,6 +18,13 @@ var version = "dev"
 const defaultSocket = "/run/zpinit.sock"
 
 func main() {
+	// Answered before anything is parsed: the words after it are the
+	// command line being completed, options and all, not zpctl's own.
+	if len(os.Args) > 1 && os.Args[1] == "__complete" {
+		runComplete(os.Args[2:], os.Stdout, os.Getenv)
+		return
+	}
+
 	var (
 		showVersion bool
 		socket      string
@@ -91,6 +98,11 @@ func main() {
 	if len(args) == 0 {
 		printHelp(os.Stderr, stderrColor)
 		os.Exit(1)
+	}
+	// Local as well: the script has to be printable while an image is
+	// built, where no zpinit runs.
+	if args[0] == "completion" {
+		os.Exit(runCompletion(args[1:], os.Stdout))
 	}
 
 	// supervisord group:process targets (e.g. `restart worker:*`) are

@@ -18,7 +18,7 @@ func TestHelpLines(t *testing.T) {
 	// Sections in reading order: what to run, then the reference
 	// material.
 	pos := -1
-	for _, title := range []string{"Services:\n", "Inspect:\n", "Configuration:\n", "Supervisor:\n", "Options:\n", "Targets: ", "Exit codes: "} {
+	for _, title := range []string{"Services:\n", "Inspect:\n", "Configuration:\n", "Supervisor:\n", "Shell:\n", "Options:\n", "Targets: ", "Exit codes: "} {
 		i := strings.Index(text, "\n"+title)
 		if i < 0 {
 			t.Errorf("section %q missing", title)
@@ -31,7 +31,7 @@ func TestHelpLines(t *testing.T) {
 	}
 
 	// What only the client knows must be in its help.
-	for _, want := range []string{"--socket PATH", defaultSocket, "$ZPINIT_SOCKET", "--color WHEN", "--version", "NAME:NAME_N"} {
+	for _, want := range []string{"--socket PATH", defaultSocket, "$ZPINIT_SOCKET", "--color WHEN", "--version", "NAME:NAME_N", "completion bash"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("help does not mention %q", want)
 		}
@@ -91,8 +91,8 @@ func TestPrintHelp(t *testing.T) {
 	if stripped != plain.String() {
 		t.Error("coloured help differs from the plain one beyond escape codes")
 	}
-	// Usage, five sections, two notes.
-	if got, want := strings.Count(colored.String(), ansiBold), 8; got != want {
+	// Usage, six sections, two notes.
+	if got, want := strings.Count(colored.String(), ansiBold), 9; got != want {
 		t.Errorf("%d bold spans, want %d", got, want)
 	}
 }

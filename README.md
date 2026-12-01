@@ -376,6 +376,7 @@ zpctl update [NAME...]        # apply config changes (= SIGHUP); NAME = scoped t
 zpctl reread                  # dry-run config diff
 zpctl shutdown                # stop every service and exit PID 1 (ends the container)
 zpctl upgrade [PATH]          # switch zpinit to the binary now on disk; services keep running
+zpctl completion bash         # print the Tab completion script for bash
 zpctl help
 ```
 
@@ -407,6 +408,24 @@ bytes as before; `status --json`, `resolve`, `pid` and `tail` output is
 never touched. `--color auto|always|never` overrides the detection,
 e.g. `zpctl status --color=always | less -R`; `auto` also honours
 `NO_COLOR` and `TERM=dumb`.
+
+`zpctl completion bash` prints a Tab completion script: commands and
+their options, and the names of the running services (`NAME`, `NAME/N`
+for replicas, `all`), asked from zpinit at the moment you press Tab.
+Without a running zpinit it completes commands and options only. It
+needs bash 4 or newer and nothing else; the bash-completion package is
+not required. Load it for every interactive shell in an image:
+
+```dockerfile
+RUN zpctl completion bash > /etc/zpctl-completion.bash \
+ && echo '. /etc/zpctl-completion.bash' >> /etc/bash.bashrc
+```
+
+`/etc/bash.bashrc` is the Debian and Ubuntu path; RHEL-family images
+use `/etc/bashrc`, Alpine reads every `/etc/bash/*.sh`. A `docker exec
+-it ... bash` is not a login shell, so `/etc/profile.d` is the wrong
+place. To try it in the current shell: `source <(zpctl completion
+bash)`.
 
 `zpctl` exit codes are stable so a machine consumer can branch on them:
 `0` success, `1` operation failed, `2` daemon unreachable (the socket
