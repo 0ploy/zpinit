@@ -49,6 +49,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	// --color is also accepted after the command, where ls, grep and
+	// bat users type it. Stripped here so the daemon never sees it.
+	args, colorMode, err := extractColorFlag(args, colorMode)
+	if err != nil {
+		errorf("%v", err)
+		os.Exit(ctlproto.CodeFailed)
+	}
 	if !validColorMode(colorMode) {
 		errorf("--color %q: want auto, always or never", colorMode)
 		os.Exit(ctlproto.CodeFailed)
@@ -126,11 +133,11 @@ func main() {
 		errorf("read response: %v", err)
 		os.Exit(ctlproto.CodeUnreachable)
 	}
-	statusColor := stdoutColor && wantsStatusColor(args)
-	for _, line := range resp.Body {
-		if statusColor {
-			line = colorizeStatusLine(line)
-		}
+	body := resp.Body
+	if stdoutColor {
+		body = colorizeBody(args, body)
+	}
+	for _, line := range body {
 		fmt.Println(line)
 	}
 	if resp.Code != 0 {
@@ -260,9 +267,9 @@ NAME:NAME) select every replica, and NAME:NAME_N selects replica N.
 
 Socket resolution: --socket PATH, else $ZPINIT_SOCKET, else %s.
 
-Colour: --color auto|always|never, before COMMAND. auto (the default)
-colours the status state column and error messages on a terminal only,
-and not at all with NO_COLOR set or TERM=dumb.
+Colour: --color auto|always|never, before or after COMMAND. auto (the
+default) colours status, cat, reread/update and error messages on a
+terminal only, and not at all with NO_COLOR set or TERM=dumb.
 
 Exit codes: 0 ok, 1 operation failed, 2 daemon unreachable,
 3 unknown service.

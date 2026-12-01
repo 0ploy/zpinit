@@ -228,8 +228,8 @@ means the crash budget was exhausted.
 
 ## Captured `zpctl` output contains `^[[32m` or `\x1b[...m`
 
-**Symptom.** A CI log or a file with `zpctl status` output shows escape
-sequences around the state column, or a parser trips over them.
+**Symptom.** A CI log or a file with `zpctl status`, `cat`, `reread`
+or `update` output shows escape sequences, or a parser trips over them.
 
 **Why.** `zpctl` colours its output when stdout is a terminal.
 `docker exec -t` (and `kubectl exec -t`) allocate one, so the output

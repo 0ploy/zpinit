@@ -7,11 +7,14 @@
 - **`zpctl` colours its output on a terminal.** `zpctl status` shows
   the state column in colour (green `RUNNING`, red `BACKOFF` and
   `FATAL`, yellow `STOPPED` and `EXITED`, cyan while starting or
-  stopping) and error messages are red. Piped or redirected output is
-  unchanged, so scripts and parsers are not affected, and `--json`
-  output is never coloured. `zpctl --color auto|always|never` overrides
-  the detection; `NO_COLOR` and `TERM=dumb` turn it off. Note that
-  `docker exec -t` counts as a terminal.
+  stopping). `zpctl cat` highlights the `# PATH` header of each file
+  and dims comments, `reread` and `update` colour their `+` / `-` /
+  `~` markers and skipped files, and error messages are red. Piped or redirected
+  output is unchanged, so scripts and parsers are not affected, and
+  `status --json`, `resolve`, `pid` and `tail` are never coloured.
+  `zpctl --color auto|always|never` overrides the detection;
+  `NO_COLOR` and `TERM=dumb` turn it off. Note that `docker exec -t`
+  counts as a terminal.
 
 ### Changed
 

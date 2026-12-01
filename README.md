@@ -390,14 +390,22 @@ environment variable, else `/run/zpinit.sock`. Set `ZPINIT_SOCKET` once
 (e.g. for a config-management tool that shells out to `zpctl`
 repeatedly) instead of passing `--socket` on every call.
 
-On a terminal, `zpctl status` colours the state column (green
-`RUNNING`, red `BACKOFF` and `FATAL`, yellow `STOPPED` and `EXITED`,
-cyan while starting or stopping) and prints error messages in red.
+On a terminal, `zpctl` colours its output:
+
+- `status`: the state column (green `RUNNING`, red `BACKOFF` and
+  `FATAL`, yellow `STOPPED` and `EXITED`, cyan while starting or
+  stopping).
+- `cat`: the `# PATH` header above each file stands out and TOML
+  comments are dimmed, as in `systemctl cat`.
+- `reread` and `update`: the `+` / `-` / `~` markers (green, red,
+  yellow), and the whole line of a skipped file (`!`) in red.
+- Error messages are red.
+
 Piped or redirected output is never coloured, so scripts see the same
-bytes as before; `--json`, `tail` and `cat` output is never touched.
-`--color auto|always|never` (before the command) overrides the
-detection, e.g. `zpctl --color=always status | less -R`; `auto` also
-honours `NO_COLOR` and `TERM=dumb`.
+bytes as before; `status --json`, `resolve`, `pid` and `tail` output is
+never touched. `--color auto|always|never` overrides the detection,
+e.g. `zpctl status --color=always | less -R`; `auto` also honours
+`NO_COLOR` and `TERM=dumb`.
 
 `zpctl` exit codes are stable so a machine consumer can branch on them:
 `0` success, `1` operation failed, `2` daemon unreachable (the socket
