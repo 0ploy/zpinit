@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **An unknown key in `zpinit.toml` no longer stops zpinit from
+  starting.** The key is named in a warning and ignored; every other
+  setting in the file applies. Before, one typo or a key written for a
+  newer version kept PID 1, and with it the container, from coming up.
+  Syntax errors and invalid values are still fatal, and service files
+  keep rejecting unknown keys (only that service is skipped).
+
 ## v0.10.0
 
 ### Added
