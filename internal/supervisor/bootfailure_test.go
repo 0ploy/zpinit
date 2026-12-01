@@ -2,12 +2,12 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/0ploy/zpinit/internal/config"
-	"github.com/0ploy/zpinit/internal/reaper"
 )
 
 // Initial boot is all-or-nothing by default: one service that cannot
@@ -17,10 +17,14 @@ import (
 // broken app long enough to repair it in place. on_boot_failure picks
 // per service; these tests pin both sides.
 
-// bootFixture runs o.boot against services whose children die
-// immediately, which is the deterministic form of "failed to boot":
-// restart = "never" plus a nonzero exit settles in Stopped, so
-// WaitBootResult fails at once instead of burning boot_timeout.
+// bootFixture runs o.boot against services whose spawn fails with a
+// crash budget of 1, which is the deterministic form of "failed to
+// boot": the runner goes FATAL inside handleStart, before StartCtx
+// returns, so WaitBootResult fails at once and never sees RUNNING.
+// A child that spawns and then exits is NOT deterministic: the runner
+// reports RUNNING first, and whether bootOne observes that or the
+// later exit depends on goroutine scheduling (flaked in CI under
+// -race -cover).
 func bootFixture(t *testing.T, svcs ...config.Service) *Orchestrator {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -38,11 +42,10 @@ func bootFixture(t *testing.T, svcs ...config.Service) *Orchestrator {
 	for _, svc := range svcs {
 		svc := svc
 		r := NewRunner(svc, nil, 0, func(config.Service, []string) (Process, error) {
-			p := newFakeProcess(2000)
 			if svc.Env["fail"] == "1" {
-				p.pushExit(reaper.ExitInfo{ExitCode: 7})
+				return nil, errors.New("spawn failed")
 			}
-			return p, nil
+			return newFakeProcess(2000), nil
 		}, newFakeClock(time.Now()), testLog())
 		r.jitterRand = nil
 		o.runners = append(o.runners, r)
@@ -56,13 +59,16 @@ func bootFixture(t *testing.T, svcs ...config.Service) *Orchestrator {
 	return o
 }
 
+var oneCrash = 1
+
 func failingSvc(name, filename string, onFail config.OnBootFailure) config.Service {
 	return config.Service{
 		Name: name, Filename: filename, Command: []string{name},
 		Restart: config.RestartNever, StopSignal: "TERM",
-		StopTimeout:   config.Duration(time.Second),
-		OnBootFailure: onFail,
-		Env:           map[string]string{"fail": "1"},
+		StopTimeout:           config.Duration(time.Second),
+		OnBootFailure:         onFail,
+		MaxConsecutiveCrashes: &oneCrash,
+		Env:                   map[string]string{"fail": "1"},
 	}
 }
 
