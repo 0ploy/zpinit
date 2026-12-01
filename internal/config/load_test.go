@@ -1037,3 +1037,33 @@ on_boot_failure = "maybe"
 		}
 	})
 }
+
+// An unknown key in zpinit.toml is reported and ignored: the known
+// settings in the same file still apply and the load succeeds.
+func TestLoad_GlobalsUnknownKeyIsWarning(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "zpinit.toml"), `
+entrypoint_on_failure = "continue"
+lulu = 1
+
+[log]
+dir = "/var/log/zpinit"
+compres = true
+`)
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Globals.EntrypointOnFailure != EntrypointContinue || cfg.Globals.Log.Dir != "/var/log/zpinit" {
+		t.Errorf("known keys lost: %+v", cfg.Globals)
+	}
+	var got string
+	for _, w := range cfg.Warnings {
+		if strings.Contains(w, "unknown keys ignored") {
+			got = w
+		}
+	}
+	if !strings.Contains(got, "lulu") || !strings.Contains(got, "log.compres") {
+		t.Errorf("warnings = %q, want one naming lulu and log.compres", cfg.Warnings)
+	}
+}

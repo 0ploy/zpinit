@@ -610,6 +610,9 @@ func (s *ControlServer) cmdUpdate(ctx context.Context, names []string) *ctlproto
 	if err != nil {
 		return errResp("load: " + err.Error())
 	}
+	for _, w := range newCfg.Warnings {
+		s.log.Warn("update: config", "warning", w)
+	}
 	if len(names) > 0 {
 		return s.cmdUpdateScoped(ctx, newCfg, names)
 	}

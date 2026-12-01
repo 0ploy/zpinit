@@ -48,8 +48,13 @@ func Load(dir string) (*Config, error) {
 		return nil, fmt.Errorf("%q is not a directory", dir)
 	}
 
-	if err := loadGlobals(filepath.Join(dir, globalsFile), &cfg.Globals); err != nil {
+	unknown, err := loadGlobals(filepath.Join(dir, globalsFile), &cfg.Globals)
+	if err != nil {
 		return nil, err
+	}
+	if len(unknown) > 0 {
+		cfg.Warnings = append(cfg.Warnings,
+			fmt.Sprintf("%s: unknown keys ignored: %s", globalsFile, strings.Join(unknown, ", ")))
 	}
 	applyGlobalDefaults(&cfg.Globals)
 
@@ -80,18 +85,25 @@ func NewEmpty(dir string) *Config {
 	return cfg
 }
 
-func loadGlobals(path string, g *Globals) error {
+// loadGlobals decodes zpinit.toml and returns the keys it does not
+// know. Those are reported, not fatal: this file decides whether PID 1
+// comes up at all, and a typo or a key written for a newer zpinit must
+// not cost the whole container. Service files stay strict (a skipped
+// file takes down one service, and a misspelled `user` must not turn
+// into a service silently running as root).
+func loadGlobals(path string, g *Globals) ([]string, error) {
 	md, err := toml.DecodeFile(path, g)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil
+			return nil, nil
 		}
-		return fmt.Errorf("read %s: %w", path, err)
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	if undecoded := md.Undecoded(); len(undecoded) > 0 {
-		return fmt.Errorf("%s: unknown keys: %s", path, joinKeys(undecoded))
+	var unknown []string
+	for _, k := range md.Undecoded() {
+		unknown = append(unknown, k.String())
 	}
-	return nil
+	return unknown, nil
 }
 
 func applyGlobalDefaults(g *Globals) {

@@ -575,9 +575,18 @@ service file that fails to parse or validate is reported as `skipped`
 still checked. Whole-config errors (invalid `zpinit.toml`, name
 collisions, `exit_code_from` to a missing service) abort the load.
 
+An unknown key in `zpinit.toml` is a warning, not an error: it is
+named, ignored, and the rest of the file applies. This file decides
+whether PID 1 starts at all, so a typo or a key meant for a newer
+zpinit must not keep the container down. The warning appears at boot,
+on reload, and in `--check-config` (which still exits 0). TOML syntax
+errors and invalid values in `zpinit.toml` remain fatal, and unknown
+keys in a service file still skip that file.
+
 `--check-config` validates:
 
-- TOML syntax and unknown keys (typos surface here).
+- TOML syntax and unknown keys (typos surface here; a warning for
+  `zpinit.toml`, a skipped file for a service).
 - Service name uniqueness after prefix stripping.
 - Service name pattern (`^[a-zA-Z0-9_-]+$`).
 - `command` is non-empty.
