@@ -68,7 +68,7 @@ func main() {
 	flag.BoolVar(&showVersion, "version", false, "print version and exit")
 	flag.StringVar(&checkConfig, "check-config", "", "validate configuration in `dir` and exit")
 	flag.StringVar(&configDir, "config", defaultConfigDir, "configuration `dir`")
-	flag.BoolVar(&skipEntrypoint, "skip-entrypoint", false, "skip entrypoint.d scripts (useful for `docker run image bash` debug shells)")
+	flag.BoolVar(&skipEntrypoint, "skip-entrypoint", false, "skip entrypoint.d scripts (useful for 'docker run image bash' debug shells)")
 	flag.BoolVar(&initFlag, "init", false, "wrap mode: stay resident above the CMD (fork it, reap, forward signals, exit with its status) instead of exec'ing it; also ZPINIT_INIT=1")
 	flag.BoolVar(&doctorFlag, "doctor", false, "run the pre-flight environment audit and exit (filesystem, config, runtimes, state)")
 	flag.BoolVar(&doctorQuiet, "doctor-quiet", false, "with --doctor: suppress OK rows in the output")
