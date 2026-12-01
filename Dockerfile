@@ -14,6 +14,10 @@ COPY zpctl-linux-${TARGETARCH} /usr/local/bin/zpctl
 RUN apk add --no-cache bash curl \
  && chmod +x /usr/local/bin/zpinit /usr/local/bin/zpctl
 
+# Tab completion for zpctl in the playground shell. Alpine's bash
+# sources every /etc/bash/*.sh from interactive shells.
+RUN zpctl completion bash > /etc/bash/zpctl-completion.sh
+
 # Doubles as a binary-delivery layer (`COPY --from=ghcr.io/0ploy/zpinit`)
 # and a playground image: `docker run -it ghcr.io/0ploy/zpinit` starts
 # zpinit as PID 1 with zero services so you can `docker exec` in,

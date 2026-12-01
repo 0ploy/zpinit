@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`zpctl` has Tab completion for bash.** `zpctl completion bash`
+  prints the script. It completes commands, their options, and the
+  names of the running services (including `NAME/N` replicas and
+  `all`), which it asks from zpinit when you press Tab; without a
+  running zpinit it completes commands and options only. It needs bash
+  4 or newer and no bash-completion package. Load it in an image with
+  `zpctl completion bash > /etc/zpctl-completion.bash` and a line in
+  `/etc/bash.bashrc` that sources the file (see the README); the
+  `ghcr.io/0ploy/zpinit` playground image has it set up.
+
 ## v0.11.0
 
 ### Added

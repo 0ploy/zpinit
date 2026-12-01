@@ -14,6 +14,11 @@ import (
 // target spellings it translates before sending.
 func helpLines() []string {
 	sections := append(ctlproto.HelpCommands(), ctlproto.HelpSection{
+		Title: "Shell",
+		Entries: []ctlproto.HelpEntry{
+			{Name: "completion bash", Text: "Print the Tab completion script for bash."},
+		},
+	}, ctlproto.HelpSection{
 		Title: "Options",
 		Entries: []ctlproto.HelpEntry{
 			{Name: "--socket PATH", Text: "Socket path ($ZPINIT_SOCKET, else " + defaultSocket + ")."},
