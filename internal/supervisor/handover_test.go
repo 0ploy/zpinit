@@ -606,12 +606,10 @@ func TestControl_UpgradeVerb(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() { _ = s.Listen(ctx, sock) }()
-	select {
-	case <-s.Listening():
-	case <-time.After(3 * time.Second):
-		t.Fatal("Listening never closed")
+	if err := s.Bind(sock); err != nil {
+		t.Fatal(err)
 	}
+	go func() { _ = s.Serve(ctx) }()
 
 	// Nothing installed: the verb exists and says so.
 	if resp := ask("upgrade"); resp.Code == 0 || !strings.Contains(resp.Msg, "not available") {
@@ -648,5 +646,87 @@ func TestControl_UpgradeVerb(t *testing.T) {
 	}
 	if resp := ask("upgrade a b"); resp.Code == 0 || !strings.Contains(resp.Msg, "usage") {
 		t.Errorf("two arguments: %d %q", resp.Code, resp.Msg)
+	}
+}
+
+// The next image serves the socket the previous one bound, by
+// descriptor: nothing is bound again, the socket file is the same one,
+// and a client that connected in between is served, not refused.
+func TestControl_AdoptListener(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "zpa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	sock := filepath.Join(dir, "s")
+
+	old := NewControlServer(&Orchestrator{log: testLog(), cfg: minimalCfg()}, nil, testLog())
+	if _, err := old.ListenerFile(); err == nil {
+		t.Error("ListenerFile before Bind returned a file")
+	}
+	if err := old.Bind(sock); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := old.ListenerFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What execve does to the old image: its own descriptor is gone,
+	// only the passed one remains. The unix listener must not take the
+	// socket file with it, so drop it without closing.
+	fd, err := syscall.Dup(int(f.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	// A client arrives while nobody is accepting.
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("connect while between images: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Write([]byte("help\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	nu := NewControlServer(&Orchestrator{log: testLog(), cfg: minimalCfg()}, nil, testLog())
+	if err := nu.AdoptListener(fd); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = nu.Serve(ctx) }()
+
+	resp, err := ctlproto.NewConn(conn).ReadResponse()
+	if err != nil || resp.Code != 0 || len(resp.Body) == 0 {
+		t.Fatalf("the waiting client got %+v, %v; want the help", resp, err)
+	}
+	after, err := os.Stat(sock)
+	if err != nil || !os.SameFile(before, after) {
+		t.Errorf("the socket file was replaced (%v); adoption must not bind", err)
+	}
+
+	if err := nu.AdoptListener(987654); err == nil {
+		t.Error("adopted a descriptor that is not open")
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	// AdoptListener closes what it is given, so give it its own copy.
+	pfd, err := syscall.Dup(int(r.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nu.AdoptListener(pfd); err == nil {
+		t.Error("adopted a pipe as a control socket")
 	}
 }

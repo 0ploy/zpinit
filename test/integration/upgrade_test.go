@@ -87,8 +87,8 @@ type upgradeRig struct {
 
 // startUpgradeRig writes the config (files: path under the config dir
 // -> content; a path under entrypoint.d/ is made executable), installs
-// firstBin and starts it.
-func startUpgradeRig(t *testing.T, firstBin string, files map[string]string) *upgradeRig {
+// firstBin and starts it, with args after `--config DIR`.
+func startUpgradeRig(t *testing.T, firstBin string, files map[string]string, args ...string) *upgradeRig {
 	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("in-place upgrade is Linux-only")
@@ -116,7 +116,7 @@ func startUpgradeRig(t *testing.T, firstBin string, files map[string]string) *up
 	}
 	installBin(t, firstBin, r.bin)
 
-	r.zp = exec.Command(r.bin, "--config", r.cfg)
+	r.zp = exec.Command(r.bin, append([]string{"--config", r.cfg}, args...)...)
 	r.zp.Env = append(os.Environ(), "ZPINIT_ENV_FILE="+filepath.Join(r.cfg, "env"))
 	r.zp.Stdout, r.zp.Stderr = r.out, r.out
 	if err := r.zp.Start(); err != nil {
@@ -248,11 +248,20 @@ pdeathsig = false
 	}
 	r.waitState("parked", "STOPPED")
 	pidA, pidProbe := r.pid("a"), r.pid("probe")
+	sockBefore, err := os.Stat(r.socket)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	installBin(t, v2, r.bin)
 	out, code := r.zpctl("upgrade")
 	if code != 0 {
 		t.Fatalf("upgrade exit %d: %s\noutput:\n%s", code, out, r.out.String())
+	}
+	// The new image serves the socket the old one bound. Binding a new
+	// one would replace the file, and would mean a moment without one.
+	if sockAfter, err := os.Stat(r.socket); err != nil || !os.SameFile(sockBefore, sockAfter) {
+		t.Errorf("the control socket was bound again during the upgrade (%v)", err)
 	}
 	if !strings.Contains(out, "upgraded: zpinit v1 -> v2") {
 		t.Errorf("upgrade output = %q, want the version change", out)
@@ -430,6 +439,28 @@ pdeathsig = false
 	}
 }
 
+// helperBin builds a one-file Go program and returns the binary. The
+// stand-ins for "a new binary that is not a zpinit" have to be real
+// programs: the pre-flight check execs the file by descriptor, and a
+// script started that way cannot even open itself, so it would be
+// refused for the wrong reason.
+func helperBin(t *testing.T, name, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "main.go")
+	if err := os.WriteFile(src, []byte("package main\n\n"+body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, name)
+	build := exec.Command("go", "build", "-o", out, src)
+	build.Dir = dir
+	build.Env = append(os.Environ(), "GO111MODULE=off", "GOFLAGS=")
+	if b, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build helper %s: %v\n%s", name, err, b)
+	}
+	return out
+}
+
 // A file at the path that is not a zpinit is turned down before
 // anything changes, whatever it is.
 func TestUpgradeRefusesWhatIsNotZpinit(t *testing.T) {
@@ -438,20 +469,27 @@ func TestUpgradeRefusesWhatIsNotZpinit(t *testing.T) {
 	r.waitState("a", "RUNNING")
 	pid := r.pid("a")
 
-	for name, content := range map[string]string{
+	script := filepath.Join(t.TempDir(), "script")
+	writeExec(t, script, "#!/bin/sh\nexit 0\n")
+	garbage := filepath.Join(t.TempDir(), "garbage")
+	writeExec(t, garbage, "this is not a program\n")
+
+	for _, tc := range []struct{ name, bin, want string }{
 		// Exits 0 and says nothing: the case an exit-status-only check
-		// would wave through, and PID 1 would become `exit 0`.
-		"silent success": "#!/bin/sh\nexit 0\n",
-		"failure":        "#!/bin/sh\necho no thanks >&2\nexit 3\n",
-		"not executable": "this is not a program\n",
+		// would wave through, after which PID 1 would be a program that
+		// exits at once.
+		{"silent success", helperBin(t, "quiet", "func main() {}\n"), "no valid answer to --upgrade-check"},
+		// Even the right words are not enough without the format.
+		{"impostor", helperBin(t, "impostor", "import \"fmt\"\n\nfunc main() { fmt.Println(\"zpinit-upgrade-check ok\") }\n"), "no valid answer to --upgrade-check"},
+		{"failure", helperBin(t, "failing", "import (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc main() { fmt.Fprintln(os.Stderr, \"no thanks\"); os.Exit(3) }\n"), "exit status 3: no thanks"},
+		{"script", script, "pre-flight check"},
+		{"not a program", garbage, "could not be started"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			other := filepath.Join(t.TempDir(), "other")
-			writeExec(t, other, content)
-			installBin(t, other, r.bin)
+		t.Run(tc.name, func(t *testing.T) {
+			installBin(t, tc.bin, r.bin)
 			out, code := r.zpctl("upgrade")
-			if code != 1 || !strings.Contains(out, "upgrade refused") {
-				t.Fatalf("upgrade to %q: exit %d: %s", name, code, out)
+			if code != 1 || !strings.Contains(out, "upgrade refused") || !strings.Contains(out, tc.want) {
+				t.Fatalf("upgrade: exit %d: %s\nwant a refusal mentioning %q", code, out, tc.want)
 			}
 			if !r.alive() {
 				t.Fatalf("zpinit died; output:\n%s", r.out.String())
@@ -788,6 +826,102 @@ func zombieChildren(parent int) []int {
 		}
 	}
 	return out
+}
+
+// The new image is exec'd with the old one's command line. A binary
+// that no longer knows one of those flags exits on it before any of its
+// own code can react, which for PID 1 ends the container. The
+// pre-flight check is given the command line and turns the binary down.
+func TestUpgradeRefusesBinaryThatRejectsTheCommandLine(t *testing.T) {
+	v1 := upgradeBin(t, "v1", "", false)
+	retired := upgradeBin(t, "v2-flag-retired", "drop-flag", false)
+	r := startUpgradeRig(t, v1, map[string]string{"services/10_a.toml": upgradeSleeper}, "--skip-entrypoint")
+	r.waitState("a", "RUNNING")
+	pid := r.pid("a")
+
+	installBin(t, retired, r.bin)
+	out, code := r.zpctl("upgrade")
+	if code != 1 || !strings.Contains(out, "pre-flight check") || !strings.Contains(out, "does not accept the command line") ||
+		!strings.Contains(out, "skip-entrypoint") {
+		t.Fatalf("upgrade to a binary without the flag: exit %d: %s\noutput:\n%s", code, out, r.out.String())
+	}
+	if !r.alive() {
+		t.Fatalf("zpinit died; output:\n%s", r.out.String())
+	}
+	if got := r.pid("a"); got != pid || !processAlive(pid) {
+		t.Errorf("a has PID %d, was %d", got, pid)
+	}
+}
+
+// The net under that check. An outgoing image that does not tell the
+// pre-flight check its command line (any release before the check
+// learned to ask) lets such a binary through, and the takeover then
+// hits the unknown flag for real. It must roll back, not exit.
+func TestUpgradeRollsBackOnRejectedCommandLine(t *testing.T) {
+	v1 := upgradeBin(t, "v1-silent", "state-no-args", false)
+	retired := upgradeBin(t, "v2-flag-retired", "drop-flag", false)
+	r := startUpgradeRig(t, v1, map[string]string{"services/10_a.toml": upgradeSleeper}, "--skip-entrypoint")
+	r.waitState("a", "RUNNING")
+	pid := r.pid("a")
+
+	installBin(t, retired, r.bin)
+	out, code := r.zpctl("upgrade")
+	if code != 1 || !strings.Contains(out, "rolled back") || !strings.Contains(out, "command line") {
+		t.Fatalf("upgrade: exit %d: %s\noutput:\n%s", code, out, r.out.String())
+	}
+	if !r.alive() {
+		t.Fatalf("zpinit died on the flag it does not know; output:\n%s", r.out.String())
+	}
+	if got := r.pid("a"); got != pid || !processAlive(pid) {
+		t.Errorf("a has PID %d after the rollback, was %d", got, pid)
+	}
+	if out, code := r.zpctl("status"); code != 0 || stateOfRow(out, "a") != "RUNNING" {
+		t.Errorf("status after the rollback: exit %d: %s", code, out)
+	}
+}
+
+// A stop request is acted on while the new binary is being checked,
+// even one that never answers: the check runs on the loop that handles
+// stops, and its own timeout is longer than a runtime's grace period.
+func TestUpgradeStopDuringHungPreflight(t *testing.T) {
+	v1 := upgradeBin(t, "v1", "", false)
+	r := startUpgradeRig(t, v1, map[string]string{"services/10_a.toml": upgradeSleeper})
+	r.waitState("a", "RUNNING")
+	pid := r.pid("a")
+
+	hung := helperBin(t, "hung", "import \"time\"\n\nfunc main() { time.Sleep(2 * time.Minute) }\n")
+	installBin(t, hung, r.bin)
+
+	upgradeDone := make(chan string, 1)
+	go func() {
+		out, _ := r.zpctl("upgrade")
+		upgradeDone <- out
+	}()
+	time.Sleep(500 * time.Millisecond) // the check is under way
+	start := time.Now()
+	_ = r.zp.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-r.exited:
+	case <-time.After(8 * time.Second):
+		t.Fatalf("zpinit did not stop while the pre-flight check hung; output:\n%s", r.out.String())
+	}
+	if el := time.Since(start); el > 5*time.Second {
+		t.Errorf("the stop took %v; it waited for the check", el)
+	}
+	if c := r.zp.ProcessState.ExitCode(); c != 0 {
+		t.Errorf("zpinit exit code %d, want 0", c)
+	}
+	if processAlive(pid) {
+		t.Errorf("a (PID %d) survived the shutdown", pid)
+	}
+	select {
+	case out := <-upgradeDone:
+		if !strings.Contains(out, "shutting down") {
+			t.Errorf("upgrade answered %q, want the shutdown refusal", out)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("zpctl upgrade never returned")
+	}
 }
 
 // As PID 1 of a container, with ordinary service files: nothing opts

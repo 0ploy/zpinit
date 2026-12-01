@@ -139,9 +139,10 @@ default_stop_timeout = "10s"
 # for that.
 exit_code_from = "default"
 
-# Path of the zpctl Unix socket. Must be absolute. The socket is bound
-# 0700 (umask-tightened across bind so the file is never briefly
-# world-accessible) and chmod'd 0600. Connecting peers are then gated
+# Path of the zpctl Unix socket. Must be absolute, in a directory only
+# the daemon's user can write to. The socket is created 0600
+# (umask-tightened across bind so the file is never briefly
+# world-accessible). Connecting peers are then gated
 # by SO_PEERCRED: only processes running as the daemon's UID can talk
 # to it. In a normal container that means root only; non-root services
 # (php-fpm workers, etc.) cannot use zpctl.
@@ -341,6 +342,13 @@ scale_down_after = "30s"
 poll_interval    = "15m"
 ```
 
+`reserve_memory` must stay below the container's memory limit. If it
+is as large as the limit or larger (one `zpinit.toml` for a whole
+fleet, landing in a small sidecar), zpinit does not apply it: services
+see the full detected limit and the boot log carries a warning.
+Subtracting would leave `0`, which `ZPINIT_MEMORY_BYTES` defines as
+"unlimited".
+
 Byte sizes accept `K`/`KB`/`Ki`/`KiB` (and `M`, `G`) suffixes:
 unsuffixed digits and `B`/`KB`/`MB`/`GB` use 1000-base; `Ki`/`Mi`/`Gi`
 and the `iB` forms use 1024-base. `reserve_cpu` is a non-negative
@@ -363,6 +371,9 @@ a service that wants them refreshed on its next respawn opts in with
 `reload_on_change`. A reload that adds the first such service starts
 the watcher; removing the last one does not stop it again (it keeps
 running until the container restarts). Boot logs which way it went.
+A watcher started that way begins from the boot-time values: if the
+limits changed while it was off, it reports that within the debounce
+window like any other change.
 
 The `[resources]` values themselves (reserves and debounce windows)
 are read once at boot; a `zpctl update` after editing them has no
@@ -419,7 +430,10 @@ max_consecutive_crashes = 5
 on_boot_failure = "fail"
 
 # Graceful stop. Falls back to globals if unset. Any standard signal
-# name, with or without the SIG prefix.
+# name, with or without the SIG prefix. On container stop the service
+# files are stopped one after another, so the runtime's grace period
+# has to cover their sum: see "Shutdown time and the runtime's grace
+# period" below.
 stop_signal  = "TERM"   # or "INT", "QUIT", "USR1", "HUP", "PWR", ...
 stop_timeout = "10s"
 
@@ -433,7 +447,13 @@ stop_timeout = "10s"
 pdeathsig = true
 
 # Default true. Set false if the service should be left alone across
-# config reloads (a long-running batch job, for example).
+# config reloads (a long-running batch job, for example). zpinit then
+# never restarts it on its own: not for a changed service file, not
+# for a changed [env], and not for a resource change it subscribes to
+# through reload_on_change (including the implicit subscription of
+# replicas = "auto"). A reload_signal / reload_command still runs on a
+# resource change, because that reloads in place. `zpctl restart` and
+# `zpctl reload NAME` are operator actions and always work.
 reloadable = true
 
 # Number of independent supervised copies of `command`. Accepts an
@@ -488,7 +508,8 @@ reload_signal  = "HUP"
 # service whenever the listed dimension's exposed value moves
 # (after the configured scale_up_after / scale_down_after
 # debounce). The action is whatever reload_signal / reload_command
-# declares, falling back to full restart. Unset means the operator
+# declares, falling back to full restart (skipped, with a log line,
+# for a service with reloadable = false). Unset means the operator
 # must run `zpctl reload` manually to apply changes; an explicit
 # empty list (`reload_on_change = []`) opts out (relevant when
 # replicas = "auto", which otherwise defaults to ["cpu","memory"]).
@@ -545,6 +566,31 @@ container up", which is a legitimate combination and not a
 contradiction. `on_timeout = "continue"` makes the probe advisory, and
 then `on_boot_failure` never comes up for the probe (the service can
 still fail boot by dying before it is ready).
+
+## Shutdown time and the runtime's grace period
+
+On a stop signal zpinit stops the service files **one after another**,
+in reverse filename order, so that a service drains while the ones it
+depends on are still up. Each file gets its own `stop_timeout` before
+SIGKILL; the replicas of one file are stopped together.
+
+The container runtime has its own deadline, and it does not know about
+any of this: `docker stop` waits 10 seconds by default
+(`-t` / `stop_grace_period` in Compose), Kubernetes 30
+(`terminationGracePeriodSeconds`). When it expires the runtime
+SIGKILLs zpinit, and every service that was still draining or had not
+been signalled yet dies with it, uncleanly.
+
+So set the runtime's grace period to at least the time your services
+need **in sum**, not the longest one. With `10_redis`, `20_php-fpm` and
+`30_nginx`, where nginx drains for 8s and php-fpm for 5s, a 10s grace
+kills php-fpm mid-drain and redis without a signal; the grace period
+has to be 13s plus what redis itself needs. `zpinit --plan` prints the
+upper bound (every service using its full `stop_timeout`, plus 5s each
+to reap); the real figure is usually far lower.
+
+supervisord and PM2 signal all their processes at once, so an image
+migrated from either can need a longer grace period than it had.
 
 ## `entrypoint.d/`
 

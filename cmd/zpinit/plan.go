@@ -41,10 +41,15 @@ func printPlan(w io.Writer, configDir string, cmdline []string) int {
 		fmt.Fprintf(os.Stderr, "skipped %s: %s\n", fe.File, fe.Err.Error())
 	}
 
-	snap := resources.Detect().WithReserves(
+	detected := resources.Detect()
+	snap := detected.WithReserves(
 		cfg.Globals.Resources.ReserveCPU,
 		cfg.Globals.Resources.ReserveMemory.Bytes(),
 	)
+	if reserve := cfg.Globals.Resources.ReserveMemory.Bytes(); resources.ReserveExceedsMemory(detected, reserve) {
+		fmt.Fprintf(os.Stderr, "warning: reserve_memory (%d bytes) is not below the memory limit (%d bytes); not applied, services see the full limit\n",
+			reserve, detected.MemoryBytes)
+	}
 	cfg.Services = supervisor.ResolveAutoReplicasAtBoot(cfg.Services, snap)
 
 	mode := "supervise"
@@ -96,6 +101,15 @@ func printPlan(w io.Writer, configDir string, cmdline []string) int {
 	}
 	for _, s := range cfg.Services {
 		printServicePlan(w, s)
+	}
+	if n := len(cfg.Services); n > 0 {
+		// The one number an operator has to carry over to the runtime:
+		// zpinit cannot see `docker stop -t` or
+		// terminationGracePeriodSeconds, so it cannot warn at boot when
+		// they are too short for the configured services.
+		fmt.Fprintf(w, "shutdown: up to %v if every service uses its full stop_timeout (%d service file(s), stopped one after another in reverse filename order)\n",
+			supervisor.ServicesStopBudget(cfg.Services), n)
+		fmt.Fprintln(w, "  the runtime's stop grace period must cover the time your services really need, or it kills zpinit mid-shutdown")
 	}
 	if cfg.Globals.ExitCodeFrom != "default" {
 		fmt.Fprintf(w, "exit_code_from: %s (container exits with this service's code when it ends on its own)\n",

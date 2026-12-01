@@ -160,6 +160,69 @@ stop_timeout = "1s"
 	}
 }
 
+// A stop signal while a [ready] probe is still polling is a shutdown,
+// not a boot failure: zpinit exits with the normal shutdown code, does
+// not log "boot failed", and never starts the services that were still
+// waiting behind the probe. on_timeout = "continue" must not read the
+// canceled probe as a tolerated timeout either.
+func TestSIGTERMDuringBootIsCleanShutdown(t *testing.T) {
+	for _, onTimeout := range []string{"fail", "continue"} {
+		t.Run("on_timeout="+onTimeout, func(t *testing.T) {
+			cfg := t.TempDir()
+			socket := filepath.Join(t.TempDir(), "zpinit.sock")
+			marker := filepath.Join(t.TempDir(), "second-ran")
+			writeFile(t, filepath.Join(cfg, "zpinit.toml"), fmt.Sprintf("control_socket = %q\n", socket))
+			writeFile(t, filepath.Join(cfg, "services", "10_app.toml"), fmt.Sprintf(`
+command = ["/bin/sh", "-c", "sleep 30"]
+restart = "always"
+stop_timeout = "2s"
+
+[ready]
+command = ["/bin/false"]
+interval = "20ms"
+timeout = "30s"
+on_timeout = %q
+`, onTimeout))
+			writeFile(t, filepath.Join(cfg, "services", "20_after.toml"), fmt.Sprintf(`
+command = ["/bin/sh", "-c", "touch %s; sleep 30"]
+restart = "always"
+stop_timeout = "2s"
+`, marker))
+
+			zp, stderr := startZpinit(t, cfg, socket)
+			exited, exitErr := watchExit(t, zp)
+			zpctl := zpctlRunner(t, socket)
+
+			// RUNNING means spawned: the probe is polling from here on.
+			if !waitForRunning(zpctl, "app", 3*time.Second) {
+				out, _ := zpctl("status")
+				t.Fatalf("app never RUNNING:\n%s\nstderr:\n%s", out, stderr.String())
+			}
+			if err := zp.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-exited:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("zpinit did not exit after SIGTERM during boot\nstderr:\n%s", stderr.String())
+			}
+			if *exitErr != nil {
+				t.Errorf("exit = %v, want 0 (normal shutdown)\nstderr:\n%s", *exitErr, stderr.String())
+			}
+			logged := stderr.String()
+			if strings.Contains(logged, "boot failed") {
+				t.Errorf("shutdown during boot logged as a boot failure:\n%s", logged)
+			}
+			if strings.Contains(logged, "continuing per on_timeout") {
+				t.Errorf("canceled probe treated as a tolerated timeout:\n%s", logged)
+			}
+			if _, err := os.Stat(marker); err == nil {
+				t.Errorf("second service started after the stop request\nstderr:\n%s", logged)
+			}
+		})
+	}
+}
+
 // A [ready] probe that passes late still gates the next service: the
 // second service's start is observed only after the probe's condition
 // is met.
@@ -468,5 +531,52 @@ on_boot_failure = "continue"
 	}
 	if !strings.Contains(out, "spawns=6") && !strings.Contains(out, "spawns=7") {
 		t.Errorf("start did not respawn the FATAL service:\n%s", out)
+	}
+}
+
+// Binding the control socket flips the process umask for an instant.
+// The socket is bound before the first service is spawned, so a log
+// directory and log file that zpinit creates at spawn must come out
+// with the ordinary modes, never owner-only. When the bind ran
+// concurrently with boot, a spawn could land inside the flip; on a
+// volume the 0700 directory then outlived the container and locked out
+// non-root services and log shippers. The window was microseconds, so
+// this runs the boot several times.
+func TestLogDirModeUnaffectedByControlSocketBind(t *testing.T) {
+	prev := syscall.Umask(0o022)
+	defer syscall.Umask(prev)
+
+	for i := 0; i < 25; i++ {
+		cfg := t.TempDir()
+		socket := filepath.Join(t.TempDir(), "zpinit.sock")
+		logDir := filepath.Join(t.TempDir(), "nested", "logs")
+		logPath := filepath.Join(logDir, "app.log")
+		writeFile(t, filepath.Join(cfg, "zpinit.toml"), fmt.Sprintf("control_socket = %q\n", socket))
+		writeFile(t, filepath.Join(cfg, "services", "10_app.toml"), fmt.Sprintf(`
+command = ["/bin/sh", "-c", "sleep 30"]
+restart = "always"
+stop_timeout = "1s"
+
+[log]
+stdout = %q
+`, logPath))
+
+		zp, stderr := startZpinit(t, cfg, socket)
+		fi, ok := waitForFile(logPath, 3*time.Second)
+		if !ok {
+			stopZpinit(t, zp)
+			t.Fatalf("run %d: log file never created\nstderr:\n%s", i, stderr.String())
+		}
+		di, err := os.Stat(logDir)
+		stopZpinit(t, zp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := di.Mode().Perm(); got != 0o755 {
+			t.Fatalf("run %d: log dir mode = %#o, want 0755", i, got)
+		}
+		if got := fi.Mode().Perm(); got != 0o644 {
+			t.Fatalf("run %d: log file mode = %#o, want 0644", i, got)
+		}
 	}
 }

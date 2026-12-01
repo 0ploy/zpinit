@@ -27,8 +27,23 @@
   `NO_COLOR` and `TERM=dumb` turn it off. Note that `docker exec -t`
   counts as a terminal.
 
+- **`zpinit --plan` prints how long a shutdown can take.** A
+  `shutdown: up to ...` line gives the upper bound for the configured
+  services, which are stopped one after another. The runtime's stop
+  grace period (`docker stop -t`, `terminationGracePeriodSeconds`) has
+  to cover the time the services need in sum, or it kills zpinit
+  mid-shutdown; `docs/configuration.md` now explains how to size it.
+
 ### Changed
 
+- **`zpctl help` is grouped, shorter, and goes to stdout.** Commands
+  are sorted into sections (services, inspect, configuration,
+  supervisor), one line each in one aligned column, followed by the
+  options, targets and exit codes. `zpctl help`, `-h` and `--help` now
+  print to stdout, so `zpctl help | less` works; `zpctl` without a
+  command still prints the help to stderr and exits 1. A mistyped
+  option prints a one-line error and a pointer to `zpctl help` instead
+  of the whole text.
 - **As PID 1, zpinit no longer sets the parent-death signal on its
   services.** The kernel already ends every process in a container
   when PID 1 dies, and the signal would kill services during `zpctl
@@ -43,6 +58,25 @@
 
 ### Fixed
 
+- **A log directory or log file could be created readable by root
+  only.** On a small share of boots, a directory zpinit created for a
+  `[log]` path came out `0700`, or the log file `0600`, so non-root
+  services and log shippers were locked out; on a volume that survived
+  container restarts. The control socket is now set up before any
+  service starts, which removes the cause. Directories and files that
+  already have the wrong mode are not corrected: see
+  `docs/troubleshooting.md`.
+
+- **A stop during startup no longer counts as a failed boot.** A
+  `docker stop` or pod deletion that arrived while a service was still
+  starting or its `[ready]` probe was still polling made zpinit log
+  `boot failed` and exit 1, so every rollout that replaced a container
+  mid-start looked like a crash. zpinit now shuts down as it does after
+  boot: same teardown, same exit code (0, or the `exit_code_from`
+  service's), and services that had not started yet are not started.
+  With `on_timeout = "continue"` the interrupted probe is no longer
+  logged as passed.
+
 - **Starting `zpinit` a second time no longer takes over a running
   supervisor.** Running `zpinit` without a command inside a container
   where it is already PID 1 reran `entrypoint.d`, started every service
@@ -51,6 +85,48 @@
   A supervising zpinit now holds a lock on `<control_socket>.lock`, and
   a second start exits with status 1 and a message instead. The lock
   only protects against instances of this version or newer.
+
+- **`zpctl restart`, `update` and `reload` no longer give up after 30
+  seconds.** When a service needed close to 30s or more to stop, or an
+  `update` restarted several services in a row, `zpctl` printed `read
+  response: i/o timeout` and exited 2 ("daemon unreachable") while
+  zpinit went on to finish the operation. These verbs now wait for the
+  daemon's answer, which is bounded by the services' `stop_timeout`.
+
+- **`zpctl tail` could print a block of NUL bytes.** When the log was
+  rotated (truncated) at the moment `tail` read it, the output ended
+  in up to 8 KiB of NULs. `tail` now returns only what it read.
+
+- **`zpctl tail --follow` on a missing or unreadable log file exited
+  0.** The error was printed as if it were log output. It now fails
+  with exit 1, like `tail` without `--follow`.
+
+- **`reserve_memory` at or above the container's memory limit made
+  services see unlimited memory.** The subtraction ended at
+  `ZPINIT_MEMORY_BYTES=0`, which means "unlimited", so a small
+  container under a fleet-wide reserve sized its services for the host
+  and got OOM-killed. Such a reserve is now not applied: services see
+  the real limit, and boot and `zpinit --plan` print a warning.
+
+- **A service with `replicas = "auto"` or `reload_on_change` added by
+  a reload could run on stale CPU and memory values.** In a container
+  that booted without such a service, limits changed afterwards
+  (`docker update`, in-place resize) were not picked up when the first
+  one was added: it got the boot-time replica count and `ZPINIT_*`
+  values until the limits changed again. They are now corrected within
+  the usual debounce window.
+
+- **Several quick limit changes could leave services on the
+  second-to-last value.** A change that arrived while zpinit was still
+  scaling down for the previous one was lost. zpinit now always ends
+  up on the latest limits.
+
+- **`reloadable = false` was ignored on resource changes.** A service
+  with `reload_on_change`, or with `replicas = "auto"` (which implies
+  it), was restarted on every CPU or memory limit change even with
+  `reloadable = false`. It is now left running and keeps its old
+  values; a `reload_signal` or `reload_command` still runs, since that
+  is not a restart.
 
 ## v0.10.0
 

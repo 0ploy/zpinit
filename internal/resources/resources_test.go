@@ -212,6 +212,38 @@ func TestWithReserves(t *testing.T) {
 	}
 }
 
+// ZPINIT_MEMORY_BYTES=0 means "unlimited or undetected". A reserve as
+// large as the limit must never produce it: a 256 MiB container under
+// a fleet-wide 512 MiB reserve would tell its services that memory is
+// unlimited. The reserve is left unapplied instead.
+func TestWithReserves_MemoryReserveNeverYieldsUnlimited(t *testing.T) {
+	const mib = 1024 * 1024
+	cases := []struct {
+		name    string
+		limit   uint64
+		reserve uint64
+		want    uint64
+		exceeds bool
+	}{
+		{"reserve below limit", 1024 * mib, 256 * mib, 768 * mib, false},
+		{"reserve above limit", 256 * mib, 512 * mib, 256 * mib, true},
+		{"reserve equals limit", 256 * mib, 256 * mib, 256 * mib, true},
+		{"no reserve", 256 * mib, 0, 256 * mib, false},
+		{"unlimited stays unlimited", 0, 512 * mib, 0, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := Snapshot{CPUQuota: 2, CPUCount: 2, MemoryBytes: c.limit}
+			if got := s.WithReserves(0, c.reserve).MemoryBytes; got != c.want {
+				t.Errorf("MemoryBytes = %d, want %d", got, c.want)
+			}
+			if got := ReserveExceedsMemory(s, c.reserve); got != c.exceeds {
+				t.Errorf("ReserveExceedsMemory = %v, want %v", got, c.exceeds)
+			}
+		})
+	}
+}
+
 func TestWithReserves_FloorAtOne(t *testing.T) {
 	s := Snapshot{CPUQuota: 0.5, CPUCount: 1}
 	r := s.WithReserves(1.0, 0)

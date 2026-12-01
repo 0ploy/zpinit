@@ -30,11 +30,15 @@ import (
 // operator's view follows the rotation instead of getting wedged
 // on a file that no app writes to anymore.
 //
-// Wire shape: writes the status line "0 ok" immediately, then
-// streams one body line per log line (after sanitization). The
-// terminator is written by handleStream when this function
-// returns; the client's read loop treats the terminator (or a
-// network error) as the end of the stream.
+// Wire shape: writes the status line "0 ok" once the log file is
+// open, then streams one body line per log line (after
+// sanitization). A file that cannot be opened is a non-zero status
+// line instead, so `zpctl tail --follow` on a log that was never
+// created fails like the one-shot `tail` does rather than exiting 0
+// with the error buried in the body. The terminator is written by
+// handleStream when this function returns; the client's read loop
+// treats the terminator (or a network error) as the end of the
+// stream.
 func (s *ControlServer) cmdTailFollow(ctx context.Context, conn net.Conn, pc *ctlproto.Conn, args []string) {
 	// Args layout: ["--follow", "name"] or ["name", "--follow"], in
 	// either order. Strip the flag (and any -f alias) before name
@@ -64,10 +68,18 @@ func (s *ControlServer) cmdTailFollow(ctx context.Context, conn net.Conn, pc *ct
 		_ = pc.WriteStatusLine(1, fmt.Sprintf("%s logs to stdout (no file to tail)", rs[0].DisplayName()))
 		return
 	}
-	if err := pc.WriteStatusLine(0, "ok"); err != nil {
+	// Open before the status line: the status is the only part of a
+	// streaming response that reaches zpctl's exit code.
+	f, st, err := openRegularNoFollow(cfg.Log.Stdout)
+	if err != nil {
+		_ = pc.WriteStatusLine(ctlproto.CodeFailed, err.Error())
 		return
 	}
-	streamFile(ctx, conn, pc, cfg.Log.Stdout, s.log)
+	if err := pc.WriteStatusLine(0, "ok"); err != nil {
+		f.Close()
+		return
+	}
+	streamFile(ctx, conn, pc, cfg.Log.Stdout, f, st, s.log)
 }
 
 // streamFile is the actual follow loop, factored out so future
@@ -75,15 +87,14 @@ func (s *ControlServer) cmdTailFollow(ctx context.Context, conn net.Conn, pc *ct
 // dump is the last 8KB to match one-shot tail; then poll every
 // 200ms for size growth, reopening on inode change. Exits when
 // ctx fires or a write to the client fails.
-func streamFile(ctx context.Context, conn net.Conn, pc *ctlproto.Conn, path string, log *slog.Logger) {
+//
+// f is path already opened through openRegularNoFollow and st its
+// FileInfo; the caller opens it so an open failure can still become
+// the response status. streamFile owns f from here on and closes it.
+func streamFile(ctx context.Context, conn net.Conn, pc *ctlproto.Conn, path string, f *os.File, st os.FileInfo, log *slog.Logger) {
 	const initialTail = int64(8192)
 	const pollInterval = 200 * time.Millisecond
 
-	f, st, err := openRegularNoFollow(path)
-	if err != nil {
-		_ = pc.WriteBodyLine(fmt.Sprintf("zpinit: %v", err))
-		return
-	}
 	// Late-bound close: the rotation branch below reassigns f, and a
 	// plain `defer f.Close()` would pin the pre-rotation handle,
 	// leaking the reopened file's FD on every return after a rotation.
@@ -140,6 +151,7 @@ func streamFile(ctx context.Context, conn net.Conn, pc *ctlproto.Conn, path stri
 				return
 			}
 			f.Close()
+			var err error
 			f, _, err = openRegularNoFollow(path)
 			if err != nil {
 				_ = pc.WriteBodyLine(fmt.Sprintf("zpinit: reopen: %v", err))
@@ -328,17 +340,32 @@ func readLastBytes(path string, n int64) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	offset := st.Size() - n
+	return readTail(f, st.Size(), n)
+}
+
+// readTail returns the last n bytes of f, whose size was `size` when
+// the caller stat'ed it, trimmed to whole lines. The file can shrink
+// between that stat and the read (a copy-and-truncate rotation, which
+// zpinit's own log rotation performs), so the result is cut to the
+// bytes actually read: returning the whole buffer padded the output
+// with NULs.
+func readTail(f io.ReadSeeker, size, n int64) (string, error) {
+	offset := size - n
 	if offset < 0 {
 		offset = 0
 	}
-	if _, err := f.Seek(offset, 0); err != nil {
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return "", err
 	}
-	buf := make([]byte, st.Size()-offset)
-	if _, err := io.ReadFull(f, buf); err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+	buf := make([]byte, size-offset)
+	// A short read means the file shrank: ErrUnexpectedEOF when some
+	// of the window is left, plain EOF when the truncation removed all
+	// of it.
+	got, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
 		return "", err
 	}
+	buf = buf[:got]
 	// When the window starts mid-file, the first chunk is almost
 	// certainly the tail of a longer line whose head is past the
 	// window. Drop it so operators see whole log lines only. When

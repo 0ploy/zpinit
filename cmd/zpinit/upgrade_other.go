@@ -27,3 +27,7 @@ func takeoverFromEnv(log func(msg string, args ...any)) (handover.FDs, string, b
 func runTakeover(log *slog.Logger, opts runOpts, fds handover.FDs, rolledBack string) machine.Outcome {
 	return machine.Outcome{Code: 1}
 }
+
+func abortTakeover(log *slog.Logger, latch *stopLatch, fds handover.FDs, rolledBack string, cause error) machine.Outcome {
+	return machine.Outcome{Code: 1}
+}

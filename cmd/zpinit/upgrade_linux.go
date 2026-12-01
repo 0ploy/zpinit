@@ -135,12 +135,17 @@ func (u *upgrader) run(ctx context.Context, req supervisor.UpgradeRequest) *ctlp
 	}
 	state := &handover.State{
 		FromVersion:   version,
+		Args:          os.Args[1:],
 		ConfigDir:     u.configDir,
 		ControlSocket: u.socket,
 		Config:        *src,
 		ContainerEnv:  u.containerEnv,
 		ScriptEnv:     u.scriptEnv,
 		Runners:       q.Preview(),
+	}
+
+	if upgradeTestFault == "state-no-args" {
+		state.Args = nil
 	}
 
 	// 4. Pre-flight.
@@ -218,9 +223,16 @@ func (u *upgrader) run(ctx context.Context, req supervisor.UpgradeRequest) *ctlp
 		Rollback: int(self.Fd()),
 		Lock:     instanceLockFD,
 		Reply:    -1,
+		Listener: -1,
 	}
 	if req.Reply != nil {
 		fds.Reply = int(req.Reply.Fd())
+	}
+	// The listening socket goes along, so the next image has nothing to
+	// bind. Without one (no socket could be bound here) it binds its own.
+	if listener, err := u.listenerFile(); err == nil {
+		defer listener.Close()
+		fds.Listener = int(listener.Fd())
 	}
 	env := upgradeEnviron(os.Environ(), fds, "")
 	u.log.Info("upgrade: switching to the new binary",
@@ -316,6 +328,13 @@ func (u *upgrader) preflight(ctx context.Context, bin *os.File, state *handover.
 	case <-timer.C:
 		killCheck(proc.Pid, exitCh)
 		return fmt.Errorf("no answer within %s", upgradeCheckTimeout)
+	case <-u.latch.Done():
+		// This runs on the supervise loop, which is also what acts on a
+		// stop. A new binary that hangs must not hold a stop up for the
+		// rest of its timeout: that is longer than a runtime's default
+		// grace period.
+		killCheck(proc.Pid, exitCh)
+		return errors.New("zpinit is shutting down")
 	case <-ctx.Done():
 		killCheck(proc.Pid, exitCh)
 		return ctx.Err()
@@ -406,6 +425,13 @@ func takeoverFromEnv(log func(msg string, args ...any)) (fds handover.FDs, rolle
 	var st syscall.Stat_t
 	if err := syscall.Fstat(fds.State, &st); err != nil {
 		log("ignoring "+handover.EnvFDs+": no such descriptor; booting normally", "fd", fds.State, "err", err)
+		return handover.NoFDs(), "", false
+	}
+	// A state is always a regular file (a memfd or an unlinked
+	// temporary). Whatever else sits at that number is a descriptor
+	// this process happened to inherit, not a handover.
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		log("ignoring "+handover.EnvFDs+": the state descriptor is not a file; booting normally", "fd", fds.State)
 		return handover.NoFDs(), "", false
 	}
 	for _, fd := range fds.All() {
@@ -576,7 +602,9 @@ func runDegraded(log *slog.Logger, latch *stopLatch, fds handover.FDs, reason st
 		Code: ctlproto.CodeFailed,
 		Msg:  "upgrade FAILED and could not be rolled back; zpinit is alive but no longer supervising (services keep running, restart the container): " + oneLine(reason, 500),
 	})
-	for _, fd := range []int{fds.State, fds.Rollback} {
+	// The listening socket is closed as well: nobody will serve it, and
+	// a zpctl that is refused learns more than one that hangs.
+	for _, fd := range []int{fds.State, fds.Rollback, fds.Listener} {
 		if fd >= 0 {
 			_ = syscall.Close(fd)
 		}

@@ -52,6 +52,11 @@ type State struct {
 	FromVersion string `json:"from_version"`
 	// ConfigDir is where later reloads read from.
 	ConfigDir string `json:"config_dir"`
+	// Args is the command line zpinit was started with, without the
+	// program name. The incoming image is exec'd with the same one, so
+	// it has to accept it: a flag it no longer knows is found by the
+	// pre-flight check instead of at the takeover.
+	Args []string `json:"args"`
 	// ControlSocket is the path the control socket is bound at, which
 	// can differ from the config text's after an unapplied edit. The
 	// incoming image binds the same path so zpctl keeps finding it.
@@ -144,20 +149,24 @@ type FDs struct {
 	// Reply is the control connection of the `zpctl upgrade` that asked
 	// for this. Whichever image ends up in charge answers on it.
 	Reply int
+	// Listener is the bound, listening control socket. The incoming
+	// image adopts it instead of binding a new one, so the socket never
+	// stops accepting and nothing is created on disk during the switch.
+	Listener int
 }
 
 // NoFDs is an FDs with every descriptor absent.
-func NoFDs() FDs { return FDs{State: -1, Rollback: -1, Lock: -1, Reply: -1} }
+func NoFDs() FDs { return FDs{State: -1, Rollback: -1, Lock: -1, Reply: -1, Listener: -1} }
 
 // Env renders the descriptors as the value of EnvFDs.
 func (f FDs) Env() string {
-	return fmt.Sprintf("state=%d,rollback=%d,lock=%d,reply=%d", f.State, f.Rollback, f.Lock, f.Reply)
+	return fmt.Sprintf("state=%d,rollback=%d,lock=%d,reply=%d,listener=%d", f.State, f.Rollback, f.Lock, f.Reply, f.Listener)
 }
 
 // All lists the descriptors that are present.
 func (f FDs) All() []int {
 	var out []int
-	for _, fd := range []int{f.State, f.Rollback, f.Lock, f.Reply} {
+	for _, fd := range []int{f.State, f.Rollback, f.Lock, f.Reply, f.Listener} {
 		if fd >= 0 {
 			out = append(out, fd)
 		}
@@ -194,6 +203,8 @@ func ParseFDs(v string) (FDs, error) {
 			f.Lock = n
 		case "reply":
 			f.Reply = n
+		case "listener":
+			f.Listener = n
 		}
 	}
 	if f.State < 0 {

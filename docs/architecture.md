@@ -16,7 +16,7 @@ dev compiles via build tags but doesn't exercise PID-1 paths.
 | `internal/service`     | Process spawn with SysProcAttr, credentials, log destinations.                                 |
 | `internal/supervisor`  | Per-service state machine, orchestrator (boot, readiness, reload, shutdown), control server.  |
 | `internal/logrotate`   | Copy-and-truncate rotation of service log files by size and age, optional gzip.                |
-| `internal/ctlproto`    | Wire protocol between zpinit and zpctl.                                                        |
+| `internal/ctlproto`    | Wire protocol between zpinit and zpctl, and the command reference both print as help.          |
 | `internal/handover`    | What one zpinit image passes to the next across an in-place upgrade: the state document and the descriptors that cross `execve`. |
 | `internal/resources`   | cgroup v1/v2 + /proc CPU/memory detection. Produces the `ZPINIT_CPU_*`/`ZPINIT_MEMORY_BYTES` env vars. |
 
@@ -51,7 +51,9 @@ gives up) with FATAL.
    v2 / v1 and `/proc`, taking the min of all sources. A failed
    resolution sets `Snapshot.CgroupResolved = false`, which warns at
    boot and is a `--doctor` finding: the numbers may be the host's. Reservations from
-   `[resources]` are subtracted; the result is exported as
+   `[resources]` are subtracted (a `reserve_memory` that would use up
+   the whole memory limit is not applied and warns instead, because 0
+   means "unlimited"); the result is exported as
    `ZPINIT_CPU_COUNT`, `ZPINIT_CPU_QUOTA`, and `ZPINIT_MEMORY_BYTES`
    at the top of the env precedence chain so neither container env
    nor entrypoint scripts can shadow the detected values. Validation
@@ -74,7 +76,11 @@ gives up) with FATAL.
    service is left in whatever state it reached and stays visible in
    `zpctl status`, later services still boot, and PID 1 keeps running.
    Only initial boot consults it; a reload-added service that fails to
-   boot has never been able to abort the container.
+   boot has never been able to abort the container. A stop signal
+   that arrives while boot is still running is not a boot failure:
+   boot stops where it is (a probe in flight is canceled, later
+   services are never started) and the normal shutdown path below
+   takes over, with its exit code.
 
 ## Reload
 
@@ -121,6 +127,12 @@ every committed reload so a newly-added auto / `reload_on_change`
 service still arms it (`Watcher.Start` is idempotent and reports
 whether it was the call that started polling). The transition is
 one-way: removing the last such service leaves the watcher running.
+
+`Start` takes the snapshot the orchestrator is acting on as its
+baseline and observes once as soon as the loop runs. A watcher started
+by a reload hours after boot therefore reports limits that moved in
+the meantime as an ordinary change, instead of adopting them silently
+while the orchestrator keeps the boot-time values.
 
 When started, the watcher's trigger is **inotify, not polling**. It
 arms `IN_MODIFY` watches on the cgroup limit files of the RESOLVED
@@ -170,14 +182,24 @@ the list of dimensions (`"cpu"`, `"memory"`) that moved. A
 transient flip that returns to baseline within the debounce window
 emits nothing.
 
-The orchestrator's `OnResourceChange` consumes the channel:
+The subscription channel holds one `Change` and the watcher never
+blocks on it, so a commit made while the previous one is still being
+applied (a scale-down waits out `stop_timeout`) can be dropped. A
+receive is therefore only a wake-up: the dispatch loop
+(`syncResources`) reads the watcher's current snapshot, derives the
+changed dimensions by comparing it with the snapshot the orchestrator
+has applied, and repeats until the two agree.
+
+The orchestrator's `OnResourceChange` does the applying:
 it updates the internal `resourceEnv` (so the next reload-driven
 recompose of baseEnv sees the new values), recomposes baseEnv via
 the installed builder so freshly-spawned children pick up the new
 env, then fans out a reload action to every runner whose
 `reload_on_change` list intersects the changed dimensions.
-Sub-integer quota wobble that doesn't move the floor is invisible
-by construction.
+A service with `reloadable = false` and neither `reload_signal` nor
+`reload_command` is left out of the fanout: its reload would be a
+restart. Sub-integer quota wobble that doesn't move the floor is
+invisible by construction.
 
 Together the gate and the inotify trigger make an idle container's
 resource tracking free: containers with no `replicas = "auto"` /
@@ -407,9 +429,11 @@ undone, and is, when a later one fails:
    is running (see below). Their text is read once and kept.
 4. **Pre-flight.** The new binary is run as an ordinary child process
    with `--upgrade-check` and a state like the real one on stdin. It
-   must parse it, accept the configuration with its own loader, find a
-   service file for every instance, and print a fixed answer line.
-   Exit status 0 alone is not enough: `/bin/true` exits 0 too.
+   must parse it, accept the command line zpinit was started with
+   (the switch execs it with that same command line), accept the
+   configuration with its own loader, find a service file for every
+   instance, and print a fixed answer line. Exit status 0 alone is not
+   enough: `/bin/true` exits 0 too.
 5. **Freeze.** The reap loop is stopped, every runner is parked
    between two events (after settling an exit it had already been
    handed), and spawning is paused. From here the set of children
@@ -424,10 +448,12 @@ environment variable naming the inherited descriptors, removes it at
 once, and carries on from the state instead of booting: no config read
 from disk, no `entrypoint.d`, no service start. Each handed-over
 instance gets its runner back in the state it was in, with its child
-registered for reaping before the reap loop exists. Then the control
-socket is bound again and the waiting `zpctl upgrade` gets its answer,
-on the connection it opened to the old image: that descriptor crossed
-the `execve` too.
+registered for reaping before the reap loop exists. The control socket
+is not bound again: the listening socket itself crossed the `execve`
+and is adopted, so no file is created and a `zpctl` that connects
+during the switch waits a moment instead of being refused. The waiting
+`zpctl upgrade` gets its answer on the connection it opened to the old
+image, which crossed the `execve` as well.
 
 ### What crosses and what does not
 
@@ -444,9 +470,10 @@ backoff again; log rotation's interval starts over. Resource limits
 are detected afresh, and `replicas = "auto"` services are rebalanced
 against the new reading afterwards.
 
-Open connections to the control socket end with the old image. A
-`zpctl tail --follow` stops with a stream error and has to be started
-again.
+Connections the old image had already accepted end with it: a `zpctl
+tail --follow` stops with a stream error and has to be started again,
+and a `zpctl status` caught in the instant of the switch reports the
+daemon unreachable once.
 
 ### What it refuses
 
@@ -469,16 +496,20 @@ A failure after it is a bug in the new binary, and the takeover is
 built so that it still does not cost PID 1:
 
 - The takeover first builds everything from the state without touching
-  anything outside the process. If that fails, or panics, it **rolls
-  back**: it `execve`s the previous binary, which it inherited as an
+  anything outside the process. If that fails, or panics, or the new
+  binary does not accept the command line it was exec'd with, it
+  **rolls back**: it `execve`s the previous binary, which it inherited as an
   open descriptor, with the same state. That image wrote the state and
   nothing has changed since, so it resumes where it stopped. `zpctl
   upgrade` reports the failure and exits 1. Until the next upgrade or
   restart, `ps` shows the process under the descriptor's number
   instead of `zpinit`, because that is the path it was exec'd by.
 - After that, the takeover starts reaping and there is no way back.
-  From there on nothing is fatal: the control socket bind is retried,
-  and a service that fails to start is logged, never a reason to exit.
+  From there on nothing is fatal: a service that fails to start is
+  logged, never a reason to exit. Should the inherited control socket
+  be unusable, a new one is bound before any service can be started
+  (the rule a boot follows), and if that fails too `zpctl upgrade`
+  exits 1 and says that zpinit is running without one.
 - If the rollback itself fails, zpinit stays alive as a bare init
   (`runDegraded`): it reaps, logs loudly that it is degraded, and
   supervises nothing. The services keep running. There is no control
@@ -555,10 +586,20 @@ emits one compact JSON object per body line (NDJSON), never
 pretty-printed multi-line JSON, because every body line is run through
 `sanitizeLine`. `resolve` returns a single JSON line the same way.
 
-`start --wait` / `restart --wait` are non-streaming but can run for a
-service's `boot_timeout` plus its `[ready].timeout`; the handler's
-dispatch budget is extended to cover that and the client skips its
-fixed 30s read deadline for them (as it does for streaming verbs).
+`restart`, `update` and `reload` are non-streaming but wait for the
+affected services to stop, up to one `stop_timeout` plus grace per
+filename group, and `start --wait` / `restart --wait` run for a
+service's `boot_timeout` plus its `[ready].timeout` on top. The
+handler's dispatch budget covers that, and the client skips its fixed
+30s deadline for exactly these verbs (as it does for streaming ones):
+the daemon bounds the handler and always answers, so a client deadline
+shorter than the daemon's budget only produced a false exit 2 while
+the operation completed. `upgrade` is in the same group: its answer
+comes from whichever zpinit is in charge once the switch is over, and
+if none is, the connection closes with it. Every other verb keeps the
+30s deadline;
+that includes `stop` and `shutdown`, which are answered as soon as the
+request is queued and do not wait for the service to end.
 `update NAME...` applies only the named services' add/remove/restart
 from the full diff and never commits a global `[env]` change (that
 would restart every reloadable service); a later argument-less
@@ -575,7 +616,11 @@ read deadline is cleared for the streaming verb's lifetime; the
 write deadline is refreshed per drain so a wedged client is still
 bounded. `zpctl` detects `--follow` (or `-f`) and switches its
 client-side read loop to read body lines as they arrive rather
-than buffering until the terminator.
+than buffering until the terminator. The handler opens the log file
+before it writes the status line, so a file that is missing or not a
+regular file fails the request with a non-zero status (and so a
+non-zero `zpctl` exit) instead of a "0 ok" followed by an error in
+the body.
 
 Body lines are complete log lines: a writer caught mid-line is held
 until its newline arrives instead of being delivered as two frames.
@@ -590,12 +635,16 @@ rather than the dead offset.
 
 Two layered gates:
 
-1. **Filesystem.** Umask is tightened to `0o077` across the bind so
-   the socket is born `0700`; an explicit `chmod 0600` follows as
-   belt-and-braces. Without the umask flip, `bind(2)` creates the
-   socket as `0777 & ~umask` (typically `0755`) for the few
-   microseconds before chmod — long enough for a non-root local
-   process to `connect()` and keep the FD past chmod.
+1. **Filesystem.** Umask is set to `0o177` across the bind so the
+   socket is born `0600`. Without the umask flip, `bind(2)` creates
+   the socket as `0777 & ~umask` (typically `0755`), and a chmod
+   afterwards comes too late: a non-root local process can
+   `connect()` in between and keep the FD. There is deliberately no
+   chmod at all, because `chmod(2)` follows symlinks and the path
+   could be swapped in a directory another UID can write to. Umask is
+   process-global, so the bind runs synchronously before the
+   orchestrator starts: a service spawned inside the flip would get an
+   owner-only log directory or log file.
 2. **Peer credentials.** Every accepted connection is gated by
    `SO_PEERCRED`: peer UID must equal the daemon's effective UID.
    Connections from any other UID are rejected without dispatch and

@@ -13,6 +13,7 @@ import (
 func sampleState() *State {
 	return &State{
 		FromVersion:   "v1.2.3",
+		Args:          []string{"--config", "/etc/zpinit"},
 		ConfigDir:     "/etc/zpinit",
 		ControlSocket: "/run/zpinit.sock",
 		Config: config.Source{
@@ -83,13 +84,13 @@ func TestUnmarshalVersioning(t *testing.T) {
 }
 
 func TestFDs(t *testing.T) {
-	f := FDs{State: 7, Rollback: 8, Lock: -1, Reply: 11}
+	f := FDs{State: 7, Rollback: 8, Lock: -1, Reply: 11, Listener: 12}
 	got, err := ParseFDs(f.Env())
 	if err != nil || got != f {
 		t.Fatalf("ParseFDs(%q) = %+v, %v; want %+v", f.Env(), got, err, f)
 	}
-	if all := f.All(); !reflect.DeepEqual(all, []int{7, 8, 11}) {
-		t.Errorf("All() = %v, want the three that are present", all)
+	if all := f.All(); !reflect.DeepEqual(all, []int{7, 8, 11, 12}) {
+		t.Errorf("All() = %v, want the four that are present", all)
 	}
 	// A key from a later version is skipped, not an error.
 	if got, err := ParseFDs("state=7,novel=9"); err != nil || got.State != 7 || got.Rollback != -1 {

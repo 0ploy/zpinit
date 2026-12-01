@@ -54,6 +54,19 @@ as unverified — pin `replicas` to a static number instead of `"auto"`,
 and set any heap or worker-pool size explicitly rather than deriving it
 from `ZPINIT_CPU_COUNT`.
 
+**The same symptom without the warning.** zpinit reads the limits of
+the container's own cgroup only. A limit that is set one level up is
+not visible there: an ECS task-level CPU or memory size with no
+container-level value, Kubernetes pod-level resources on a container
+without limits of its own, a limit on an LXC parent. The container's
+`cpu.max` and `memory.max` then read `max`, detection falls through to
+`/proc`, and the figures describe the machine underneath, with the
+cgroup correctly resolved and nothing to warn about. `cat /sys/fs/cgroup/cpu.max
+/sys/fs/cgroup/memory.max` showing `max` confirms it. Inside the
+container the parent's limit usually cannot be read at all, so the fix
+is on the outside: give the container its own limits, or pin `replicas`
+and size heaps explicitly as above.
+
 ## `ZPINIT_CPU_COUNT` never changes after a quota update
 
 **Symptom.** `docker update --cpus` (or a Kubernetes in-place resize)
@@ -80,6 +93,29 @@ reload_on_change = ["cpu", "memory"]
 
 The boot log then shows `watching cgroup limit files for changes`. See
 [configuration.md](configuration.md#resources).
+
+A service with `reloadable = false` and neither `reload_signal` nor
+`reload_command` is the exception: the watcher runs, but zpinit will
+not restart that service to hand it the new values. The log says
+`reloadable=false and no reload_signal/reload_command; not restarting`
+on each change. It sees the new values the next time it is restarted
+by hand or respawns after a crash.
+
+## `ZPINIT_MEMORY_BYTES` is the full container limit although `reserve_memory` is set
+
+**Symptom.** Services see the whole memory limit, and the boot log
+carries `reserve_memory is not below the container's memory limit; not
+applied`.
+
+**Why.** The reserve is as large as the limit or larger, typically a
+`zpinit.toml` shared across a fleet and sized for the big containers.
+Subtracting it would leave `0`, and `ZPINIT_MEMORY_BYTES=0` means
+"unlimited": services would size themselves for the host and be
+OOM-killed. zpinit reports the real limit instead.
+
+**Fix.** Lower `reserve_memory` for that image, or raise the
+container's memory limit above it. `zpinit --plan` prints the same
+warning without starting anything.
 
 ## A service crash-loops to FATAL with EADDRINUSE
 
@@ -155,9 +191,53 @@ Two other possibilities: the service has `reloadable = false` (logged as
 with `.` or ends in `.disabled`, both of which the loader skips
 silently.
 
+## Services are killed on `docker stop` instead of shutting down cleanly
+
+**Symptom.** The container exits with 137, takes exactly the runtime's
+grace period to stop (10s for Docker, 30s for Kubernetes), and services
+late in the shutdown order show unclean-shutdown traces on the next
+start (redis replaying its AOF, a database recovering). The zpinit log
+ends in the middle of the teardown, with no `stop_timeout exceeded`
+line.
+
+**Why.** zpinit stops the service files one after another, in reverse
+filename order, each with its own `stop_timeout`. The runtime's grace
+period covers the whole container. When it runs out, the runtime
+SIGKILLs zpinit, and whatever was still draining or had not been
+signalled yet is killed with it.
+
+**Check.** `zpinit --plan` prints `shutdown: up to ...`, the upper
+bound for the configured services. Compare it, or better the time your
+services really take, with `docker stop -t` / `stop_grace_period` /
+`terminationGracePeriodSeconds`.
+
+**Fix.** Raise the runtime's grace period to cover the sum, or shorten
+the `stop_timeout` of services that do not need the default. See
+[configuration.md](configuration.md#shutdown-time-and-the-runtimes-grace-period).
+
+## A process keeps running after its service was stopped
+
+**Symptom.** `zpctl stop NAME` reports the service STOPPED (or it shows
+EXITED right after boot), but its process is still there in `ps`, now
+a child of PID 1. A restart starts a second copy next to it, often
+failing with `address already in use`.
+
+**Why.** zpinit signals a service's process group. A process that
+leaves the group is out of reach: one started through `setsid`, or a
+daemon that forks into the background and detaches into a session of
+its own. What zpinit supervises is then only the short launcher, and
+the real process is an orphan nobody stops until the container exits.
+
+**Check.** `ps -eo pid,ppid,pgid,sid,args`: the process has a PGID and
+SID of its own rather than the service's PID.
+
+**Fix.** Run the service in the foreground and let zpinit be the
+supervisor: `nginx -g 'daemon off;'`, `php-fpm -F`, `redis-server
+--daemonize no`, `sshd -D`. Drop `setsid` from service commands.
+
 ## A service will not die on stop
 
-**Symptom.** `zpctl stop` hangs; the log shows
+**Symptom.** The service stays in STOPPING; the log shows
 `stop_timeout exceeded; escalating to SIGKILL` and then
 `service did not terminate even after SIGKILL escalation`.
 
@@ -244,7 +324,10 @@ is untouched and every service is as it was.
   -upgrade-check` means it is a zpinit older than the upgrade feature;
   `exec format error` means the wrong architecture; `does not accept
   ...` names a service file the new version rejects (`<new binary>
-  --check-config /etc/zpinit` shows the details).
+  --check-config /etc/zpinit` shows the details), or the command line
+  zpinit was started with, when the new version has dropped one of
+  its flags. That last case needs a container restart with the new
+  command line; it cannot be upgraded in place.
 - `... would be killed by the upgrade`: zpinit is not PID 1 here and
   the named services carry the parent-death signal. Set `pdeathsig =
   false` in their files, `zpctl update`, then upgrade.
@@ -444,6 +527,24 @@ With `[log] dir` set in `zpinit.toml`, every service that does not
 say otherwise logs to `<dir>/<name>.log` and `<dir>/<name>.err.log`,
 so an empty `docker logs` is expected there. `zpinit --plan` prints
 each service's resolved destinations.
+
+## A log directory or log file is only readable by root
+
+**Symptom.** A directory zpinit created for a `[log]` path is `0700`,
+or a log file is `0600`, instead of `0755` / `0644`. A non-root
+service or a log shipper gets `permission denied` on it.
+
+**Why.** Versions up to 0.10.0 bound the control socket while the
+first services were already starting. The bind tightens the process
+umask for an instant, and a log directory or file created in that
+instant kept the tight mode. It happened on a small share of boots. On
+a volume the mode outlives the container, so the symptom can show up
+long after the boot that caused it.
+
+**Fix.** `chmod 755` the directory and `chmod 644` the files once.
+Current versions bind the socket before any service is spawned and
+create both with the ordinary modes; an existing directory or file is
+never re-chmodded.
 
 ## A log file suddenly got small, or lines are missing around a rotation
 

@@ -44,7 +44,9 @@ func TestTakeoverFromEnv(t *testing.T) {
 		if err := handover.SetCloexec(fd, false); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv(handover.EnvFDs, handover.FDs{State: fd, Rollback: -1, Lock: -1, Reply: -1}.Env())
+		want := handover.NoFDs()
+		want.State = fd
+		t.Setenv(handover.EnvFDs, want.Env())
 		t.Setenv(handover.EnvRollback, "the reason")
 
 		fds, rolledBack, ok := takeoverFromEnv(silent)
@@ -77,6 +79,21 @@ func TestTakeoverFromEnv(t *testing.T) {
 				t.Error("the variable is still in the environment")
 			}
 		})
+	}
+}
+
+// A descriptor that merely happens to be open at that number is not a
+// handover: a state is always a regular file.
+func TestTakeoverFromEnv_NotAFile(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	t.Setenv(handover.EnvFDs, handover.FDs{State: int(r.Fd()), Rollback: -1, Lock: -1, Reply: -1, Listener: -1}.Env())
+	if _, _, ok := takeoverFromEnv(silent); ok {
+		t.Error("a pipe was taken for an upgrade state")
 	}
 }
 

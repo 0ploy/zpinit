@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ func stateBlob(t *testing.T, edit func(*handover.State)) []byte {
 		FromVersion:   "v1",
 		ConfigDir:     "/etc/zpinit",
 		ControlSocket: "/run/custom.sock",
+		Args:          []string{"--config", "/etc/zpinit", "--skip-entrypoint"},
 		Config: config.Source{
 			HasGlobals: true,
 			Globals:    "default_stop_timeout = \"7s\"\n",
@@ -71,6 +73,14 @@ func TestPlanResume_Refusals(t *testing.T) {
 			"understands format",
 		},
 		"no config dir": {stateBlob(t, func(s *handover.State) { s.ConfigDir = "" }), "no config directory"},
+		"a flag this version does not have": {
+			stateBlob(t, func(s *handover.State) { s.Args = []string{"--config", "/etc/zpinit", "--retired-flag"} }),
+			"does not accept the command line zpinit is running with (--config /etc/zpinit --retired-flag)",
+		},
+		"a command line that would wrap a command": {
+			stateBlob(t, func(s *handover.State) { s.Args = []string{"--", "nginx"} }),
+			"names a command",
+		},
 		"globals that do not load": {
 			stateBlob(t, func(s *handover.State) { s.Config.Globals = "boot_timeout = [" }),
 			"does not accept the running configuration",
@@ -104,6 +114,36 @@ func TestPlanResume_BrokenFileWithoutInstances(t *testing.T) {
 	}
 	if len(plan.cfg.SkippedFiles) != 1 || plan.cfg.SkippedFiles[0].File != "30_broken.toml" {
 		t.Errorf("skipped = %+v, want the broken file", plan.cfg.SkippedFiles)
+	}
+}
+
+// The command line the running zpinit was started with has to mean the
+// same thing to the binary that replaces it: exec'd with a flag it does
+// not know, a zpinit exits before it can do anything else.
+func TestCheckArgs(t *testing.T) {
+	for _, ok := range [][]string{
+		nil,
+		{"--config", "/etc/zpinit"},
+		{"-config=/etc/zpinit", "--skip-entrypoint"},
+	} {
+		if err := checkArgs(ok); err != nil {
+			t.Errorf("checkArgs(%q) = %v, want accepted", ok, err)
+		}
+	}
+	for _, bad := range [][]string{
+		{"--no-such-flag"},
+		{"--config"},                  // value missing
+		{"--config", "/etc", "nginx"}, // a command: wrap mode
+		{"--", "sh"},                  // likewise
+		{"--version"},                 // prints and exits
+		{"--plan"},
+		{"--doctor"},
+		{"--check-config", "/etc/zpinit"},
+		{"--upgrade-check"},
+	} {
+		if err := checkArgs(bad); err == nil {
+			t.Errorf("checkArgs(%q) accepted", bad)
+		}
 	}
 }
 
@@ -152,14 +192,19 @@ func TestTakeoverReply(t *testing.T) {
 	defer func() { version = old }()
 	st := &handover.State{FromVersion: "v1"}
 
-	up := takeoverReply(&resumeInfo{state: st}, 3, 1)
+	up := takeoverReply(&resumeInfo{state: st}, 3, 1, nil)
 	if up.Code != 0 || !strings.Contains(up.Msg, "zpinit v1 -> v2") || !strings.Contains(up.Msg, "3 service instance(s) kept running, 1 started") {
 		t.Errorf("upgrade reply = %d %q", up.Code, up.Msg)
 	}
 	// A rollback ends well and is still a failed upgrade.
-	back := takeoverReply(&resumeInfo{state: st, rolledBack: "boom"}, 3, 0)
+	back := takeoverReply(&resumeInfo{state: st, rolledBack: "boom"}, 3, 0, nil)
 	if back.Code == 0 || !strings.Contains(back.Msg, "rolled back") || !strings.Contains(back.Msg, "boom") {
 		t.Errorf("rollback reply = %d %q", back.Code, back.Msg)
+	}
+	// Upgraded, but unreachable from now on: the operator has to know.
+	deaf := takeoverReply(&resumeInfo{state: st}, 3, 0, errors.New("listen: no such directory"))
+	if deaf.Code == 0 || !strings.Contains(deaf.Msg, "control socket") || !strings.Contains(deaf.Msg, "no such directory") {
+		t.Errorf("reply without a socket = %d %q", deaf.Code, deaf.Msg)
 	}
 }
 

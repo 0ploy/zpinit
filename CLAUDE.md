@@ -55,14 +55,17 @@ so the new PID is registered atomically, closing the spawn-then-track race
 for fast-dying children.
 
 **Control socket has two layered access gates.** Filesystem: bind runs
-under `syscall.Umask(0o077)` so the socket is born `0700`, then explicit
-`chmod 0600`. Without the umask flip the socket is briefly `0755` and a
-non-root local process wins a TOCTOU race. Peer credentials: every
-accepted connection is gated by `SO_PEERCRED` (`authorizePeer` in
-`peercred_linux.go`), rejected unless the peer UID equals the daemon's
-effective UID. Linux only; the macOS dev stub returns nil. If you loosen
-socket perms to allow non-root operators, lift the peer-cred check rather
-than widen the chmod.
+under `syscall.Umask(0o177)` so the socket is born `0600`. Without the
+umask flip the socket is briefly `0755` and a non-root local process
+wins a TOCTOU race. No chmod after the bind (`os.Chmod` follows
+symlinks). Umask is process-global, so `ControlServer.Bind` runs
+synchronously in `main` BEFORE `orch.Run`: bound concurrently, a
+service spawn inside the flip got an owner-only log directory or file.
+Peer credentials: every accepted connection is gated by `SO_PEERCRED`
+(`authorizePeer` in `peercred_linux.go`), rejected unless the peer UID
+equals the daemon's effective UID. Linux only; the macOS dev stub
+returns nil. If you loosen socket perms to allow non-root operators,
+lift the peer-cred check rather than widen the socket mode.
 
 **Machine mode is detected, never configured.** PID 1 in the kernel's
 initial PID namespace (`machine.Detect`) is the only switch for
@@ -480,6 +483,23 @@ than moving a tag that is already pulled.
   `ZPINIT_MEMORY_BYTES` values are fixed at boot-time detection, so
   `OnResourceChange`'s baseEnv recompose never runs.
 
+- The watcher and the orchestrator each hold a snapshot, and nothing
+  but two rules keeps them equal. `Watcher.Start` takes the
+  ORCHESTRATOR's snapshot as baseline (`orch.CurrentSnapshot()`) and
+  observes once at loop start; never prime it from a fresh `Detect`,
+  or a lazily started watcher adopts limits the orchestrator never
+  saw and stays silent. And a `Change` received from the subscription
+  is only a wake-up: `syncResources` (cmd/zpinit) re-reads
+  `watcher.Current()` and computes the dimensions against what the
+  orchestrator has applied, because the cap-1 channel drops commits
+  made while `OnResourceChange` is blocked in a scale-down. Don't
+  dispatch the received `Change` directly.
+
+- `Snapshot.MemoryBytes == 0` means unlimited or undetected, so
+  nothing may compute its way down to 0. `WithReserves` leaves a
+  `reserve_memory` at or above the limit unapplied (callers warn via
+  `ReserveExceedsMemory`); don't "fix" that into a floor.
+
 - Detection resolves THIS process's cgroup from `/proc/self/cgroup` +
   `/proc/self/mountinfo` (`resolveCgroupLayout`); the cgroupfs mount
   root is NOT the container's cgroup under `--cgroupns=host`, with the
@@ -534,6 +554,17 @@ than moving a tag that is already pulled.
     process (that is what lets `abortTakeover` exec the previous
     binary back). After it nothing may be fatal: no early return, and
     `Orchestrator.boot` never fails a resumed Run.
+  - Before `runTakeover`, nothing in `main` may exit. The new image is
+    exec'd with the OLD command line, so flags are parsed with
+    `ContinueOnError` in a takeover and an error goes to
+    `abortTakeover`. Flags are defined once (`defineFlags`) because
+    the pre-flight check parses that command line too (`checkArgs`):
+    a flag that is removed or renamed makes every instance started
+    with it un-upgradable in place, so prefer keeping it as a no-op.
+  - The control socket is handed over as a listening descriptor and
+    adopted (`AdoptListener`), not bound again. The fallback bind sits
+    where a boot's does: synchronously before `orch.Run`, because the
+    bind flips the process umask. Never retry it from a goroutine.
   - Freeze order in the outgoing image: stop the reap loop, then park
     the runners (`FreezeRunners`), then `SetPaused`. A runner parked
     before the last reap misses an exit, and the export names a PID

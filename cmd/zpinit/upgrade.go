@@ -41,6 +41,10 @@ const upgradeCheckToken = "zpinit-upgrade-check ok"
 //	takeover-error   the takeover fails (unless it is a rollback)
 //	takeover-panic   the takeover panics (unless it is a rollback)
 //	rollback-error   the takeover fails when it IS a rollback
+//	drop-flag        this build has no --skip-entrypoint flag, like a
+//	                 later release that retired one
+//	state-no-args    the outgoing image leaves its command line out of
+//	                 the state, so the pre-flight check cannot look at it
 var upgradeTestFault string
 
 // resumePlan is an upgrade state resolved against this build: the state
@@ -64,6 +68,13 @@ func planResume(blob []byte) (*resumePlan, error) {
 	}
 	if st.ConfigDir == "" {
 		return nil, fmt.Errorf("upgrade state names no config directory")
+	}
+	// The takeover is exec'd with this command line. A build that has
+	// dropped or renamed one of its flags must be turned down here: at
+	// the takeover it could only roll back.
+	if err := checkArgs(st.Args); err != nil {
+		return nil, fmt.Errorf("this version does not accept the command line zpinit is running with (%s): %w",
+			strings.Join(st.Args, " "), err)
 	}
 	cfg, err := config.LoadSource(st.ConfigDir, &st.Config)
 	if err != nil {
@@ -161,6 +172,10 @@ type upgrader struct {
 	containerEnv map[string]string
 	scriptEnv    map[string]string
 
+	// listenerFile returns a duplicate of the listening control socket
+	// for the next image to adopt.
+	listenerFile func() (*os.File, error)
+
 	// pauseReap stops the SIGCHLD reap loop after a final drain;
 	// resumeReap starts a new one.
 	pauseReap  func()
@@ -231,12 +246,23 @@ func replyUpgrade(fd int, resp *ctlproto.Response) {
 
 // takeoverReply is the response once a takeover has settled: success
 // for an upgrade, failure for a rollback (the upgrade did not happen,
-// even though everything is fine again).
-func takeoverReply(ri *resumeInfo, restored, started int) *ctlproto.Response {
+// even though everything is fine again) and for an upgrade that left
+// zpinit without its control socket.
+func takeoverReply(ri *resumeInfo, restored, started int, socketErr error) *ctlproto.Response {
 	if ri.rolledBack != "" {
 		return &ctlproto.Response{
 			Code: ctlproto.CodeFailed,
 			Msg:  fmt.Sprintf("upgrade failed and was rolled back; zpinit %s is still running: %s", version, ri.rolledBack),
+		}
+	}
+	if socketErr != nil {
+		// The switch worked and the services are supervised, but this
+		// reply is the last thing zpctl will hear: not a success to
+		// report as one.
+		return &ctlproto.Response{
+			Code: ctlproto.CodeFailed,
+			Msg: fmt.Sprintf("upgraded to zpinit %s and every service kept running, but the control socket could not be set up (%v): zpctl cannot reach zpinit until the container is restarted",
+				version, socketErr),
 		}
 	}
 	msg := fmt.Sprintf("upgraded: zpinit %s -> %s; %d service instance(s) kept running", ri.state.FromVersion, version, restored)

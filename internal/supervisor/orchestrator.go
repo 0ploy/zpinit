@@ -220,6 +220,17 @@ func (o *Orchestrator) SetCurrentSnapshot(snap resources.Snapshot) {
 	o.mu.Unlock()
 }
 
+// CurrentSnapshot returns the resource Snapshot the orchestrator is
+// acting on: the boot detection, or the last one OnResourceChange
+// applied. The resource watcher starts from it and main.go's dispatch
+// loop compares it with the watcher's latest commit, so the two can
+// never drift apart unnoticed.
+func (o *Orchestrator) CurrentSnapshot() resources.Snapshot {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return o.currentSnapshot
+}
+
 // SetResourceEnv records the current detected resource env vars,
 // recomputes the orchestrator's baseEnv, and pushes the new slice
 // into every live Runner. Each runner caches its own baseEnv at
@@ -343,6 +354,15 @@ func (o *Orchestrator) Run(ctx context.Context) int {
 	}
 
 	bootErr := o.boot(ctx)
+	if errors.Is(bootErr, errBootInterrupted) {
+		// A stop request that lands mid-boot is a shutdown, not a boot
+		// failure: same teardown, same exit code as one that arrives
+		// after boot. Returning 1 here made every `docker stop` during
+		// a slow readiness probe look like a crashed container.
+		o.log.Info("shutdown requested during boot; shutting down")
+		o.stopAll()
+		return o.exitCode()
+	}
 	if bootErr != nil {
 		o.log.Error("boot failed", "err", bootErr)
 		o.stopAll()
@@ -371,6 +391,11 @@ func (o *Orchestrator) Run(ctx context.Context) int {
 	return o.exitCode()
 }
 
+// errBootInterrupted is boot's answer when the supervisor's ctx was
+// canceled while services were still coming up. Run treats it as the
+// start of a normal shutdown.
+var errBootInterrupted = errors.New("boot interrupted by shutdown")
+
 func (o *Orchestrator) boot(ctx context.Context) error {
 	// Boot reads o.runners; held under read lock while we iterate so
 	// concurrent Reload sees a consistent slice. Per-service work
@@ -393,6 +418,12 @@ func (o *Orchestrator) boot(ctx context.Context) error {
 	resumed := o.resumed
 	o.mu.RUnlock()
 	for _, r := range snap {
+		// ctx is the supervisor's lifetime: once it is canceled a stop
+		// was requested, so don't start the next service just to stop
+		// it again.
+		if ctx.Err() != nil {
+			return errBootInterrupted
+		}
 		// Taken over from the previous image: already in the state it
 		// was handed over in, not to be started again.
 		if r.wasAdopted() {
@@ -402,6 +433,14 @@ func (o *Orchestrator) boot(ctx context.Context) error {
 		err := o.bootOne(bctx, r)
 		bcancel()
 		if err != nil {
+			// Checked on the parent ctx, not bctx: an expired
+			// boot_timeout is a real boot failure, a canceled parent is
+			// a stop request. It comes before the on_boot_failure and
+			// removed-by-reload branches because neither applies once
+			// the supervisor is going down.
+			if ctx.Err() != nil {
+				return errBootInterrupted
+			}
 			// A reload that removed this service while boot was busy
 			// with an earlier one leaves a stale pointer in snap; its
 			// Run goroutine is gone, so bootOne fails. That is an
@@ -474,6 +513,12 @@ func (o *Orchestrator) finishReadiness(ctx context.Context, r *Runner) error {
 	}
 	env := service.MergeEnv(r.BaseEnv(), cfg.Env)
 	if err := waitReady(ctx, cfg.Ready, env, cfg.Cwd, o.prober, o.log); err != nil {
+		// A canceled ctx is a shutdown (or an abandoned wait), not a
+		// probe that ran out its timeout: on_timeout = "continue" must
+		// not turn it into "ready".
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return fmt.Errorf("readiness: %w", ctx.Err())
+		}
 		if cfg.Ready.OnTimeout == config.ReadyContinue {
 			// The operator opted into "best effort"; count it as ready so
 			// boot / `zpctl ready` don't block forever on a probe the

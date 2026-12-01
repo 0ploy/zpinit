@@ -45,15 +45,14 @@ type ControlServer struct {
 	// the supervisor shuts down. Streaming handlers (tail --follow)
 	// derive their context from it so a parked follow goroutine is
 	// torn down on shutdown instead of surviving to process exit. Set
-	// once in Listen before any connection goroutine is spawned.
+	// once in Serve before any connection goroutine is spawned.
 	listenCtx context.Context
+	// listener is the bound socket, set by Bind and consumed by Serve.
+	listener net.Listener
 
 	// upgrade carries out `zpctl upgrade`; nil where an in-place upgrade
-	// is not possible. Set before Listen.
+	// is not possible. Set before Serve.
 	upgrade UpgradeFunc
-	// listening is closed once the socket is bound.
-	listening     chan struct{}
-	listeningOnce sync.Once
 }
 
 // UpgradeRequest is one `zpctl upgrade`.
@@ -79,11 +78,8 @@ type UpgradeFunc func(ctx context.Context, req UpgradeRequest) *ctlproto.Respons
 const upgradeBudget = 90 * time.Second
 
 // SetUpgradeFunc installs the `zpctl upgrade` implementation. Call
-// before Listen.
+// before Serve.
 func (s *ControlServer) SetUpgradeFunc(fn UpgradeFunc) { s.upgrade = fn }
-
-// Listening is closed once the control socket is bound and accepting.
-func (s *ControlServer) Listening() <-chan struct{} { return s.listening }
 
 // readRequestTimeout caps how long a client may take to send the
 // request line. Bounded so a slow client can't pin a handler
@@ -102,43 +98,89 @@ func NewControlServer(orch *Orchestrator, shutdownFn func(), log *slog.Logger) *
 	if log == nil {
 		log = slog.Default()
 	}
-	return &ControlServer{orch: orch, shutdown: shutdownFn, log: log, listening: make(chan struct{})}
+	return &ControlServer{orch: orch, shutdown: shutdownFn, log: log}
 }
 
-// Listen binds a Unix socket at path (mode 0600) and serves until ctx
-// is canceled. Removes any stale socket file before binding.
+// Bind creates the control socket at path, mode 0600, and returns
+// without serving. Removes any stale socket file first.
 //
-// Umask is tightened to 0o077 across the bind so the socket is born
-// 0700 from the kernel's perspective; without that, the bind creates
-// the file as 0777&~umask (typically 0755) and a non-root local
-// process can connect during the window between bind and the chmod
-// below. Umask is process-global, but at this point in startup no
-// other goroutine is creating files (entrypoint.d already finished;
-// runner goroutines are spawned later by the orchestrator), so the
-// flip is safe. The chmod is kept as belt-and-braces.
-func (s *ControlServer) Listen(ctx context.Context, path string) error {
-	// Recorded before the accept loop so streaming handlers can derive
-	// a context that is canceled on shutdown. Safe to store without a
-	// lock: this write happens-before any handleConn goroutine, which
-	// are only spawned below in this same goroutine.
-	s.listenCtx = ctx
+// The socket is created under umask 0o177, so the kernel creates it
+// 0600 and it is never reachable by another UID, not even for the
+// instant a bind-then-chmod sequence would leave. There is no chmod
+// afterwards: os.Chmod follows symlinks, so in a socket directory
+// writable by another UID it could be steered at an arbitrary file.
+//
+// Umask is process-global, so Bind must run while nothing else in the
+// process creates files: main calls it synchronously BEFORE the
+// orchestrator starts. Bound concurrently with Orchestrator.Run (as it
+// once was), the first service's log directory or log file could be
+// created inside the window and end up owner-only, which on a volume
+// outlives the container. Don't move the call back into a goroutine.
+func (s *ControlServer) Bind(path string) error {
 	_ = os.Remove(path)
-	old := syscall.Umask(0o077)
+	old := syscall.Umask(0o177)
 	l, err := net.Listen("unix", path)
 	syscall.Umask(old)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", path, err)
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		l.Close()
-		return fmt.Errorf("chmod %s: %w", path, err)
+	s.listener = l
+	return nil
+}
+
+// AdoptListener takes over a control socket that is already bound and
+// listening, by descriptor: the one the previous zpinit image passed
+// through an in-place upgrade. It stands in for Bind. Nothing is
+// created, so there is no umask flip and no ordering constraint, and
+// the socket never stops accepting: a zpctl that connects during the
+// switch waits in the backlog instead of being refused. fd is closed
+// either way.
+func (s *ControlServer) AdoptListener(fd int) error {
+	f := os.NewFile(uintptr(fd), "control-socket")
+	if f == nil {
+		return fmt.Errorf("adopt control socket: bad descriptor %d", fd)
 	}
-	s.listeningOnce.Do(func() {
-		// nil for a server built without NewControlServer (tests).
-		if s.listening != nil {
-			close(s.listening)
-		}
-	})
+	// FileListener works on a duplicate; the inherited number is done.
+	defer f.Close()
+	l, err := net.FileListener(f)
+	if err != nil {
+		return fmt.Errorf("adopt control socket: %w", err)
+	}
+	ul, ok := l.(*net.UnixListener)
+	if !ok {
+		l.Close()
+		return fmt.Errorf("adopt control socket: descriptor %d is a %T, not a unix socket", fd, l)
+	}
+	// A listener made from a descriptor does not remove its socket
+	// file when closed; one made by Bind does. Keep shutdown the same.
+	ul.SetUnlinkOnClose(true)
+	s.listener = ul
+	return nil
+}
+
+// ListenerFile returns a duplicate of the bound control socket for the
+// next image to adopt (AdoptListener). The caller closes it. Closing
+// the duplicate leaves the socket and its file alone.
+func (s *ControlServer) ListenerFile() (*os.File, error) {
+	ul, ok := s.listener.(*net.UnixListener)
+	if !ok {
+		return nil, errors.New("control socket not bound")
+	}
+	return ul.File()
+}
+
+// Serve accepts connections on the socket Bind created until ctx is
+// canceled. Calling it without a successful Bind is an error.
+func (s *ControlServer) Serve(ctx context.Context) error {
+	l := s.listener
+	if l == nil {
+		return errors.New("control socket not bound")
+	}
+	// Recorded before the accept loop so streaming handlers can derive
+	// a context that is canceled on shutdown. Safe to store without a
+	// lock: this write happens-before any handleConn goroutine, which
+	// are only spawned below in this same goroutine.
+	s.listenCtx = ctx
 
 	go func() {
 		<-ctx.Done()
@@ -163,6 +205,16 @@ func (s *ControlServer) Listen(ctx context.Context, path string) error {
 		}
 		go s.handleConn(conn)
 	}
+}
+
+// Listen is Bind followed by Serve, for callers with no ordering
+// constraint against file creation elsewhere in the process (tests).
+// Production binds and serves separately; see Bind.
+func (s *ControlServer) Listen(ctx context.Context, path string) error {
+	if err := s.Bind(path); err != nil {
+		return err
+	}
+	return s.Serve(ctx)
 }
 
 func (s *ControlServer) handleConn(conn net.Conn) {
@@ -976,30 +1028,12 @@ func readyReason(snap Status, hasProbe bool) string {
 	return "not ready"
 }
 
+// cmdHelp returns the command reference for a client that talks to
+// the socket directly. zpctl answers `help` locally from the same
+// source (ctlproto.HelpCommands) and adds its own options.
 func (s *ControlServer) cmdHelp() *ctlproto.Response {
-	return okBody("ok", []string{
-		"status [--verbose] [--json] [NAME...] list service states (no args = all)",
-		"start [--wait] NAME[/N]... start service(s); --wait blocks until ready",
-		"stop NAME[/N]...      stop service(s); 'all' for everything (container stays up)",
-		"restart [--wait] NAME[/N]... stop then start; --wait blocks until ready",
-		"pid [NAME[/N]]        PID of zpinit (no arg) or service replica",
-		"resolve NAME          print service's source TOML path + enabled state (JSON)",
-		"cat NAME...           print service's source TOML file as it is on disk",
-		"update [NAME...]      reload config and apply (= SIGHUP); NAME = scoped",
-		"reload                with no args: alias for update",
-		"reload NAME[/N]...    in-place reload (reload_signal/_command or full restart)",
-		"reread                dry-run config diff",
-		"ready [NAME[/N]...]   exit 0 iff selected services are Running and [ready] passed",
-		"tail [--follow] NAME[/N] dump file-logged stdout; --follow streams new lines",
-		"signal NAME[/N] SIG   send arbitrary signal to service's process group",
-		"shutdown              stop every service and exit PID 1 (ends the container)",
-		"upgrade [PATH]        switch zpinit to the binary on disk; services keep running",
-		"help                  this list",
-		"",
-		"NAME refers to a service; for services declared with replicas > 1,",
-		"NAME selects every replica and NAME/N selects replica N (0..replicas-1).",
-		"Exit codes: 0 ok, 1 failed, 2 unreachable, 3 unknown service.",
-	})
+	body := append(ctlproto.FormatHelp(ctlproto.HelpCommands()), "")
+	return okBody("ok", append(body, ctlproto.FormatHelpNotes(ctlproto.HelpNotes())...))
 }
 
 // expandTargets resolves a list of zpctl args into the runners they

@@ -27,9 +27,11 @@ escape, kernel exploits, and host-level threats are out of scope.
 access gates:
 
 1. **Filesystem permissions.** The socket is bound under
-   `syscall.Umask(0o077)` so it is born `0700`, then explicitly set to
-   `0600`. Without the umask flip there is a brief window where the
-   socket is `0755` and a non-root local process can win a TOCTOU race.
+   `syscall.Umask(0o177)` so it is born `0600`. Without the umask flip
+   there is a brief window where the socket is `0755` and a non-root
+   local process can win a TOCTOU race. No chmod follows the bind:
+   `chmod(2)` follows symlinks, so it would act on whatever the path
+   points to by then.
 2. **Peer credentials.** Every accepted connection is gated by
    `SO_PEERCRED` (Linux). The peer's effective UID must match the
    daemon's effective UID; otherwise the connection is dropped before
@@ -47,6 +49,15 @@ changes which socket `zpctl` dials; it does not relax either access
 gate. The daemon binds the path from `control_socket` in
 `zpinit.toml`, so a non-default socket must be configured on both
 ends.
+
+Keep the socket in a directory only the daemon's user can write to
+(the default `/run` is). zpinit removes a stale socket at the path
+before binding, and whoever can write to the directory can remove or
+replace the socket and the `<control_socket>.lock` file next to it, so
+a world-writable location such as `/tmp` lets any local user cut
+`zpctl` off. For the same reason, do not point two containers at one
+socket path on a shared volume: the second supervisor refuses to start
+while the first holds the lock.
 
 ## Log file handling
 
@@ -101,6 +112,8 @@ UID** (and by root).
 This is a property of the Linux process model, not a zpinit-specific
 weakness. Implications:
 
+- `zpinit --plan` prints every `[env]` value in clear text. Running
+  it in CI puts whatever is in `[env]` into the job log.
 - Do not put secrets in `[env]` if other processes inside the
   container, running under the same UID, should not see them. A second
   service in the same TOML, or a `docker exec` shell as the same user,
