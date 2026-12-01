@@ -4,8 +4,9 @@
 //
 // Scripts may export environment to subsequent steps by appending
 // KEY=value lines to an env file (typically /run/zpinit/env). The runner
-// re-reads that file before each script and once more after the last,
-// returning the accumulated env to the caller.
+// removes a file left by a previous boot, re-reads the file before each
+// script and once more after the last, and returns the accumulated env
+// to the caller.
 package entrypoint
 
 import (
@@ -50,6 +51,11 @@ type Config struct {
 	ScriptTimeout time.Duration // 0 disables; default applied by caller
 	KillGrace     time.Duration // SIGTERM-to-SIGKILL grace on timeout (default 5s)
 	EnvFile       string        // path scripts write KEY=value to (e.g. /run/zpinit/env)
+	// KeepEnvFile leaves an existing env file in place instead of
+	// removing it before the first script. Machine mode sets it: there
+	// the file is handed over fresh on every boot by whatever exec'd
+	// zpinit (docs/machine-mode.md), so it is not a leftover.
+	KeepEnvFile bool
 	// InitialEnv is the starting env that scripts inherit and that the
 	// returned env layers on top of. nil falls back to os.Environ() for
 	// backwards-compat (and tests). Production callers compose
@@ -75,6 +81,17 @@ func Run(ctx context.Context, cfg Config) (map[string]string, error) {
 	if cfg.EnvFile != "" {
 		if err := os.MkdirAll(filepath.Dir(cfg.EnvFile), 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
 			cfg.Logger.Warn("could not ensure env file directory; env propagation may not work", "path", cfg.EnvFile, "err", err)
+		}
+		// Every boot starts without an env file, as the first one did.
+		// A container's filesystem survives a restart of that container
+		// (docker restart, a restart policy), and the file is read before
+		// the first script runs: a variable a script wrote only under
+		// some condition stayed set for good, and PATH=/x:$PATH grew by
+		// one entry per restart.
+		if !cfg.KeepEnvFile {
+			if err := os.Remove(cfg.EnvFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				cfg.Logger.Warn("could not remove the previous boot's env file; its values will be applied again", "path", cfg.EnvFile, "err", err)
+			}
 		}
 	}
 
@@ -299,10 +316,18 @@ func runOne(ctx context.Context, cfg Config, path string, env []string) error {
 
 var envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// maxEnvLine is the longest env-file line mergeEnvFile reads. The
+// scanner's default of 64 KiB is below what the kernel accepts for one
+// variable (128 KiB with 4 KiB pages), so a certificate bundle or JSON
+// blob that execve would have taken failed the boot here instead.
+const maxEnvLine = 1 << 20
+
 // mergeEnvFile applies KEY=value lines from path into env. Empty lines and
 // lines starting with # are ignored. Malformed lines are logged at warn
-// level and skipped — never fatal, since a typo'd line shouldn't abort
-// the boot.
+// level and skipped, never fatal, since a typo'd line shouldn't abort
+// the boot. The one exception is a line longer than maxEnvLine, which
+// is an error: the scanner cannot resume after it, and silently
+// dropping the rest of the file would be worse.
 func mergeEnvFile(env map[string]string, path string, log *slog.Logger) error {
 	if path == "" {
 		return nil
@@ -317,6 +342,7 @@ func mergeEnvFile(env map[string]string, path string, log *slog.Logger) error {
 	defer f.Close()
 
 	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, bufio.MaxScanTokenSize), maxEnvLine)
 	lineno := 0
 	for scanner.Scan() {
 		lineno++
@@ -336,6 +362,9 @@ func mergeEnvFile(env map[string]string, path string, log *slog.Logger) error {
 			continue
 		}
 		env[key] = raw[i+1:]
+	}
+	if errors.Is(scanner.Err(), bufio.ErrTooLong) {
+		return fmt.Errorf("%s line %d: longer than %d bytes", path, lineno+1, maxEnvLine)
 	}
 	return scanner.Err()
 }

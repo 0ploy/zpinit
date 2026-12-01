@@ -608,8 +608,16 @@ silently. Non-executable files are skipped with a warning at
 Scripts can write key=value lines to `/run/zpinit/env` to export env
 vars to all services, and to a wrapped CMD. A `PATH` exported here
 also affects how the CMD binary is resolved in wrap mode, matching
-what the exec'd process will see. (Test-only: `ZPINIT_ENV_FILE`
-overrides the path.)
+what the exec'd process will see. A line may be up to 1 MiB long; a
+longer one fails the boot.
+
+zpinit removes the file before the first script on every start. A
+restarted container keeps its filesystem, and without that the values
+from the previous start would be read back in: a script has to write
+what it wants set each time it runs, and a file baked into the image
+is discarded too (put static defaults in `[env]`). The exception is
+machine mode, where the file is handed over for each boot and kept. (Test-only: `ZPINIT_ENV_FILE` overrides
+the path.)
 
 ## Validation
 
