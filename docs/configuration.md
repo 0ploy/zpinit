@@ -268,9 +268,10 @@ new env reaches the next spawn. Long-running children can't be given
 new env retroactively; restart is the only mechanism. Services with
 `reloadable = false` keep their old env and log a warning.
 
-**`--skip-entrypoint`** still applies `[env]`. Skipping scripts only
-suppresses the `entrypoint.d/` phase; the toml layer is always
-evaluated.
+**`--skip-entrypoint`** (or `ZPINIT_SKIP_ENTRYPOINT=1` in the
+container env, for when the entrypoint cannot be changed) still
+applies `[env]`. Skipping scripts only suppresses the `entrypoint.d/`
+phase; the toml layer is always evaluated.
 
 ### Resources
 

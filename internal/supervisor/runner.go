@@ -144,10 +144,10 @@ type Runner struct {
 
 	// runCancel cancels the Run goroutine's context. Set by the
 	// orchestrator's spawnRunnerGoroutine before Run starts; called by
-	// removeService so the goroutine exits and the Runner can be GC'd.
+	// removeServiceGroup so the goroutine exits and the Runner can be GC'd.
 	// Nil for runners constructed outside the orchestrator (e.g. tests
 	// that call NewRunner directly). Always accessed via setRunCancel/
-	// cancelRun so the read in removeService gets a happens-before edge
+	// cancelRun so the read in removeServiceGroup gets a happens-before edge
 	// to the write in spawnRunnerGoroutine.
 	runCancel context.CancelFunc
 
@@ -460,7 +460,7 @@ func (r *Runner) Observe() (<-chan State, func()) {
 		for i, c := range r.observers {
 			if c == ch {
 				// copy+nil+truncate, not append-splice — see the same
-				// pattern in orchestrator.removeService for why the
+				// pattern in orchestrator.removeServiceGroup for why the
 				// trailing slot must be cleared to avoid leaking.
 				copy(r.observers[i:], r.observers[i+1:])
 				r.observers[len(r.observers)-1] = nil

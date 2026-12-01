@@ -104,8 +104,6 @@ support, no interactive `zpctl fg`.
   doc(s) in the same commit, plus a `CHANGELOG.md ## Unreleased` entry
   for anything a release note would mention. Stale docs are worse than
   missing ones; the release workflow ships whatever is on disk.
-- **No em-dashes** in any writing (CLAUDE.md, code comments, CHANGELOG,
-  docs). Use periods, colons, or semicolons.
 - Tests use the standard library only. No testify, gomock, or similar.
 - Only approved external dependency: `github.com/BurntSushi/toml`.
   Anything else needs explicit approval before `go get`.
@@ -259,11 +257,6 @@ than moving a tag that is already pulled.
   predicate to `CompletedCleanly` (that requires exit code 0, which
   would stop a failing `restart = "never"` worker from propagating its
   exit code, the whole point of the key).
-
-- Production code calls `Runner.StartCtx`/`StopCtx`, never bare
-  `Start`/`Stop`. The bare versions block forever if the Run goroutine
-  has exited (`cmds` buffer accepts the send, but `<-done` never
-  fires). Bare versions exist only for tests where Run is always alive.
 
 - **Orchestrator lock discipline.** `o.runners`, `.cfg`, `.baseEnv`,
   `.runnerCtx`, `.wg`, `.earlyShutdownCh`, `.shutdownOnce`,
