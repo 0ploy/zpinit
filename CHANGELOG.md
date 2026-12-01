@@ -43,6 +43,21 @@
 
 ### Fixed
 
+- **`/run/zpinit/env` from the previous start was applied to the next
+  one.** A container restarted in place (`docker restart`, a restart
+  policy) keeps its filesystem, so variables an entrypoint script had
+  written stayed set even when the script no longer wrote them, and a
+  line like `PATH=/opt/bin:$PATH` grew by one entry per restart.
+  zpinit now removes the file before the first script on every start.
+  A file baked into the image is removed as well: put static defaults
+  in `[env]`.
+
+- **An `/run/zpinit/env` line over 64 KiB stopped the container from
+  starting.** A long value written by an entrypoint script (a
+  certificate bundle, a JSON blob) failed the boot with `token too
+  long`. Lines up to 1 MiB are read now, and a longer one is reported
+  with its line number.
+
 - **A log directory or log file could be created readable by root
   only.** On a small share of boots, a directory zpinit created for a
   `[log]` path came out `0700`, or the log file `0600`, so non-root

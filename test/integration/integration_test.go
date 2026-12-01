@@ -261,6 +261,39 @@ func TestEntrypointSkippedViaEnv(t *testing.T) {
 	}
 }
 
+// A second start over the same filesystem (docker restart) does not
+// inherit what the scripts wrote to the env file on the first.
+func TestEnvFileNotCarriedAcrossRestarts(t *testing.T) {
+	cfg := t.TempDir()
+	envFile := filepath.Join(t.TempDir(), "env")
+	flag := filepath.Join(t.TempDir(), "flag")
+
+	writeExec(t, filepath.Join(cfg, "entrypoint.d", "10-export.sh"),
+		"#!/bin/sh\necho \"LIST=item:$LIST\" >> "+envFile+"\n"+
+			"if [ -e "+flag+" ]; then echo 'FLAG=on' >> "+envFile+"; fi\n")
+	boot := func() string {
+		t.Helper()
+		res := runZpinit(t, map[string]string{
+			"ZPINIT_ENV_FILE": envFile,
+		}, "--config", cfg, "--", "/bin/sh", "-c", "echo LIST=$LIST FLAG=${FLAG-unset}")
+		if res.exitCode != 0 {
+			t.Fatalf("exit=%d stderr=%s", res.exitCode, res.stderr)
+		}
+		return strings.TrimSpace(res.stdout)
+	}
+
+	writeFile(t, flag, "")
+	if got := boot(); got != "LIST=item: FLAG=on" {
+		t.Fatalf("first boot: %q", got)
+	}
+	if err := os.Remove(flag); err != nil {
+		t.Fatal(err)
+	}
+	if got := boot(); got != "LIST=item: FLAG=unset" {
+		t.Errorf("second boot: %q, want LIST=item: FLAG=unset", got)
+	}
+}
+
 // #18: env propagation: script writes FOO=bar to env file, CMD sees FOO=bar.
 func TestEnvPropagation(t *testing.T) {
 	cfg := t.TempDir()

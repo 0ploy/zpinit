@@ -135,7 +135,10 @@ Alongside it the bringup init hands over: argv (`[zpinit]` for supervise mode,
 `[zpinit, "--", cmd...]` for wrap mode), the composed environment as
 `envp` and again in `/run/zpinit/env` for entrypoint.d, the working
 directory, and stdio (fd 0 `/dev/null`, fds 1 and 2 the serial console
-or `/dev/null`).
+or `/dev/null`). zpinit reads that env file as it finds it: unlike in a
+container, where a file left by the previous start is removed before
+the first script, the bringup init is expected to write it anew for
+every boot.
 
 ## Ending the machine
 
