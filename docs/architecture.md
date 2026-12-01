@@ -530,6 +530,13 @@ of zpinit.
   (`handover.Format`); it changes only when an older reader would
   misread the new layout, and a reader turns down a number it does
   not know.
+- **The command line stays.** The new binary is started with the
+  command line the old one was started with; a running container
+  cannot be given another. A version that drops or renames a flag
+  cannot be upgraded to in place from an instance started with that
+  flag: the pre-flight check refuses, and the container has to be
+  restarted with a new command line. For the same reason a flag that
+  is no longer needed is better kept as one that does nothing.
 - **A stop signal in the switch.** `execve` resets signal handlers,
   and the new image needs a moment to install its own. A `SIGTERM`
   that lands exactly there is lost (for PID 1 of a container the
