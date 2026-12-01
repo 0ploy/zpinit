@@ -786,6 +786,9 @@ func runSupervise(log *slog.Logger, configDir string, cfg *config.Config, env ma
 					log.Error("reload: config load failed; keeping running set", "err", err)
 					continue
 				}
+				for _, w := range newCfg.Warnings {
+					log.Warn("reload: config", "warning", w)
+				}
 				for _, fe := range newCfg.SkippedFiles {
 					log.Error("reload: service file skipped (failed to parse/validate); keeping any running copy unchanged",
 						"file", fe.File, "err", fe.Err)

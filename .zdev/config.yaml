@@ -6,7 +6,7 @@ name: zpinit
 
 services:
   app:
-    image: golang:1.26        # Debian: bash, git, gcc for -race
+    image: golang:1.27        # Debian: bash, git, gcc for -race
     command: sleep infinity
     working_dir: /src
     volumes:
