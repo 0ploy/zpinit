@@ -88,8 +88,10 @@ host or bringup init: they depend on zpinit, never the reverse. `TestWireValuesP
 `TestResetLineFitsHostBuffer` guard them: fix the code, not the test.
 
 ## Non-Goals (push back, don't code)
-No log rotation (use logrotate or stdout-to-host-logging), no log capture
-via pipes (FD inheritance only; pipes deadlock), no service dependency
+No log capture via pipes (FD inheritance only; pipes deadlock; so no
+tee to file plus stdout either), no log rotation beyond copy-and-truncate
+by size or interval with optional gzip (no calendar schedules, dated
+names, or hooks), no service dependency
 graphs (filename order + readiness probes only), no env interpolation in
 configs, no web UI / XML-RPC / metrics endpoint, no Windows / FreeBSD
 support, no interactive `zpctl fg`.
@@ -381,6 +383,20 @@ than moving a tag that is already pulled.
   created with `MkdirAll` mode 0755 just before the open, so operators
   don't need a per-image `entrypoint.d/00-mklogdir.sh`. Only operator-
   named paths are ever mkdir'd; the leaf check is unaffected.
+
+- Log rotation (`internal/logrotate`) is copy-then-truncate and must
+  stay that way: the child holds the inherited `O_APPEND` descriptor,
+  so a rename-and-recreate rotation leaves it writing to the renamed
+  file forever. `O_APPEND` is also what makes the truncate safe (a
+  plain descriptor would keep its offset and leave a sparse hole).
+  The loop takes its file list from `Orchestrator.LogTargets()` on
+  every tick rather than caching it, so reload-added services and
+  scaled replicas are covered. Compression runs after the truncate,
+  never before: gzip is slow and would stretch the time the live file
+  sits over its limit. `stderr = "stdout"` is a keyword that
+  reaches `service.Spawn` unresolved (it must also work for
+  `inherit`); anything that treats `[log]` values as paths goes
+  through `config.IsLogFile`.
 
 - Wire-protocol responses sanitize every line via `sanitizeLine`:
   CR/LF become spaces and a lone `.` is prefixed with a space. The

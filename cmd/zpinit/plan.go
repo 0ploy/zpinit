@@ -152,7 +152,7 @@ func printServicePlan(w io.Writer, s config.Service) {
 	}
 	// Expanded per-replica log paths. {index} expansion happens here
 	// so the operator sees what they would have seen in /var/log/.
-	if s.Log.Stdout != "" && s.Log.Stdout != "inherit" {
+	if config.IsLogFile(s.Log.Stdout) {
 		if s.Replicas.IsReplicated() {
 			paths := make([]string, 0, n)
 			for i := 0; i < n; i++ {
@@ -163,7 +163,9 @@ func printServicePlan(w io.Writer, s config.Service) {
 			fmt.Fprintf(w, "    log.stdout %s\n", s.Log.Stdout)
 		}
 	}
-	if s.Log.Stderr != "" && s.Log.Stderr != "inherit" {
+	if s.Log.Stderr == config.LogStdout {
+		fmt.Fprintf(w, "    log.stderr stdout\n")
+	} else if config.IsLogFile(s.Log.Stderr) {
 		if s.Replicas.IsReplicated() {
 			paths := make([]string, 0, n)
 			for i := 0; i < n; i++ {

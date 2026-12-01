@@ -17,6 +17,7 @@ import (
 	"github.com/0ploy/zpinit/internal/config"
 	"github.com/0ploy/zpinit/internal/entrypoint"
 	"github.com/0ploy/zpinit/internal/execpath"
+	"github.com/0ploy/zpinit/internal/logrotate"
 	"github.com/0ploy/zpinit/internal/machine"
 	"github.com/0ploy/zpinit/internal/reaper"
 	"github.com/0ploy/zpinit/internal/resources"
@@ -537,6 +538,11 @@ func childPath(env map[string]string) string {
 	return os.Getenv("PATH")
 }
 
+// logRotateInterval is how often service log files are checked
+// against their max_size: one stat per file per tick. A file can
+// overshoot its limit by whatever the service writes in one interval.
+const logRotateInterval = 30 * time.Second
+
 // runSupervise is the supervise-mode entry point. It splits signals
 // onto separate channels: SIGCHLD goes to a dedicated reaper goroutine
 // (startReapLoop) that runs throughout shutdown, the stop signals
@@ -681,6 +687,10 @@ func runSupervise(log *slog.Logger, configDir string, cfg *config.Config, env ma
 
 	exitCh := make(chan int, 1)
 	go func() { exitCh <- orch.Run(ctx) }()
+
+	// Size-based rotation of service log files. Stops with ctx: once
+	// shutdown begins nothing is worth rotating any more.
+	go logrotate.Run(ctx, logRotateInterval, orch.LogTargets, log)
 
 	if opts.machine != nil {
 		startExecServer(ctx, log, opts.machine, r)

@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`[log] dir` in `zpinit.toml` gives every service a log file.**
+  With it set, a service that does not name its own destinations
+  writes to `<dir>/<name>.log` and `<dir>/<name>.err.log` instead of
+  the container's stdout/stderr. A service's own `[log]` table still
+  wins, and an explicit `"inherit"` keeps a stream on the container's
+  output.
+- **`stderr = "stdout"` sends a service's stderr wherever its stdout
+  goes.** Both streams land in one file (or on the container's
+  stdout) in the order they were written. Works per service and as a
+  default in `zpinit.toml`.
+
+### Changed
+
+- **Service log files are now rotated by size.** A log file above
+  `max_size` (default 50MiB) is copied to `<path>.1` and truncated in
+  place, keeping `backups` (default 10) older copies. Before, log
+  files grew until something else rotated them. The service is not
+  signaled or restarted; lines written in the instant of a rotation
+  can be lost. If logrotate already manages these files, set
+  `max_size = 0` under `[log]` in `zpinit.toml` to keep it in charge.
+  Two opt-in additions: `max_age` also rotates a file a set time after
+  its last rotation (for example `"24h"`), and `compress = true` gzips
+  the rotated copies.
+- **A relative path in a service's `[log]` is now a config error.** It
+  used to pass `--check-config` and then fail every spawn.
+
 ## v0.9.1
 
 ### Fixed

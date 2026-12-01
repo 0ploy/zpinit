@@ -193,7 +193,10 @@ timeout  = "10s"
 `[ready]` is optional; without it, a service is "ready" the instant it
 spawns. `[log]` redirects fds at spawn time. Default `inherit` writes
 to the container's stdout/stderr (the right answer for almost
-everything); a file path is opened with `O_APPEND|O_NOFOLLOW`.
+everything); a file path is opened with `O_APPEND|O_NOFOLLOW` and
+rotated by size. `[log] dir` in `zpinit.toml` gives every service a
+log file without editing the service files; see
+[configuration.md](docs/configuration.md#service-logs).
 
 **Reload without restart.** `SIGHUP` or `zpctl update` re-reads the
 config dir, diffs against the running set, and applies adds, removes,

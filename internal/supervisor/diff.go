@@ -314,6 +314,15 @@ func servicesEqual(a, b config.Service) bool {
 	}
 	a.Pdeathsig, b.Pdeathsig = nil, nil
 	a.MaxConsecutiveCrashes, b.MaxConsecutiveCrashes = nil, nil
+	// Rotation limits compare by effective value (nil == default).
+	if a.Log.RotateSize() != b.Log.RotateSize() || a.Log.RotateBackups() != b.Log.RotateBackups() ||
+		a.Log.RotateAge() != b.Log.RotateAge() || a.Log.RotateCompress() != b.Log.RotateCompress() {
+		return false
+	}
+	a.Log.MaxSize, b.Log.MaxSize = nil, nil
+	a.Log.Backups, b.Log.Backups = nil, nil
+	a.Log.MaxAge, b.Log.MaxAge = nil, nil
+	a.Log.Compress, b.Log.Compress = nil, nil
 	// Nil-vs-empty normalization on every field DeepEqual would
 	// distinguish. Cheap: typical service configs touch a handful of
 	// these, the rest are no-ops.

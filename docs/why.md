@@ -91,8 +91,13 @@ and degrades hosts silently.
 Deliberately not in scope. Feature requests matching one of these get
 pushed back:
 
-- Log rotation. Use logrotate, or stdout to host logging.
-- Log capture via pipes. FD inheritance only; pipes deadlock.
+- Log capture via pipes. FD inheritance only; pipes deadlock. This is
+  also why a service's output goes to a file *or* to the container's
+  stdout, never both, and why rotation is copy-and-truncate: zpinit is
+  not in the write path and cannot hand a running child a new file.
+- Calendar-aligned rotation, dated file names, or post-rotate hooks.
+  Rotation is by size and by interval, with optional gzip; anything
+  richer is logrotate's job (set `max_size = 0` and `max_age = 0`).
 - Service dependency graphs. Filename order + readiness probes only.
 - Env interpolation in configs.
 - Web UI / XML-RPC / metrics endpoint.
