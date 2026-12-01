@@ -27,6 +27,15 @@
 
 ### Fixed
 
+- **A log directory or log file could be created readable by root
+  only.** On a small share of boots, a directory zpinit created for a
+  `[log]` path came out `0700`, or the log file `0600`, so non-root
+  services and log shippers were locked out; on a volume that survived
+  container restarts. The control socket is now set up before any
+  service starts, which removes the cause. Directories and files that
+  already have the wrong mode are not corrected: see
+  `docs/troubleshooting.md`.
+
 - **Starting `zpinit` a second time no longer takes over a running
   supervisor.** Running `zpinit` without a command inside a container
   where it is already PID 1 reran `entrypoint.d`, started every service

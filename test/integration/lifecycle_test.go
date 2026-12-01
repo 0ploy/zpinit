@@ -470,3 +470,50 @@ on_boot_failure = "continue"
 		t.Errorf("start did not respawn the FATAL service:\n%s", out)
 	}
 }
+
+// Binding the control socket flips the process umask for an instant.
+// The socket is bound before the first service is spawned, so a log
+// directory and log file that zpinit creates at spawn must come out
+// with the ordinary modes, never owner-only. When the bind ran
+// concurrently with boot, a spawn could land inside the flip; on a
+// volume the 0700 directory then outlived the container and locked out
+// non-root services and log shippers. The window was microseconds, so
+// this runs the boot several times.
+func TestLogDirModeUnaffectedByControlSocketBind(t *testing.T) {
+	prev := syscall.Umask(0o022)
+	defer syscall.Umask(prev)
+
+	for i := 0; i < 25; i++ {
+		cfg := t.TempDir()
+		socket := filepath.Join(t.TempDir(), "zpinit.sock")
+		logDir := filepath.Join(t.TempDir(), "nested", "logs")
+		logPath := filepath.Join(logDir, "app.log")
+		writeFile(t, filepath.Join(cfg, "zpinit.toml"), fmt.Sprintf("control_socket = %q\n", socket))
+		writeFile(t, filepath.Join(cfg, "services", "10_app.toml"), fmt.Sprintf(`
+command = ["/bin/sh", "-c", "sleep 30"]
+restart = "always"
+stop_timeout = "1s"
+
+[log]
+stdout = %q
+`, logPath))
+
+		zp, stderr := startZpinit(t, cfg, socket)
+		fi, ok := waitForFile(logPath, 3*time.Second)
+		if !ok {
+			stopZpinit(t, zp)
+			t.Fatalf("run %d: log file never created\nstderr:\n%s", i, stderr.String())
+		}
+		di, err := os.Stat(logDir)
+		stopZpinit(t, zp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := di.Mode().Perm(); got != 0o755 {
+			t.Fatalf("run %d: log dir mode = %#o, want 0755", i, got)
+		}
+		if got := fi.Mode().Perm(); got != 0o644 {
+			t.Fatalf("run %d: log file mode = %#o, want 0644", i, got)
+		}
+	}
+}

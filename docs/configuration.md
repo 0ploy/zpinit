@@ -139,9 +139,10 @@ default_stop_timeout = "10s"
 # for that.
 exit_code_from = "default"
 
-# Path of the zpctl Unix socket. Must be absolute. The socket is bound
-# 0700 (umask-tightened across bind so the file is never briefly
-# world-accessible) and chmod'd 0600. Connecting peers are then gated
+# Path of the zpctl Unix socket. Must be absolute, in a directory only
+# the daemon's user can write to. The socket is created 0600
+# (umask-tightened across bind so the file is never briefly
+# world-accessible). Connecting peers are then gated
 # by SO_PEERCRED: only processes running as the daemon's UID can talk
 # to it. In a normal container that means root only; non-root services
 # (php-fpm workers, etc.) cannot use zpctl.
