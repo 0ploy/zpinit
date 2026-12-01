@@ -351,7 +351,7 @@ func countCPUList(s string) int {
 
 // procCPUCount counts the "processor" lines in /proc/cpuinfo. Scanned
 // line-by-line rather than ReadFile + strings.Split: this runs on
-// every watcher poll (default 1s) for the daemon's whole life, and on
+// every watcher observation for the daemon's whole life, and on
 // a high-core host the split would allocate a large []string (plus the
 // whole-file string) each tick. The scanner reuses one buffer.
 func procCPUCount(procRoot string) int {
