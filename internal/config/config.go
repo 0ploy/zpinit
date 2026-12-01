@@ -241,9 +241,9 @@ type Service struct {
 	// ReloadCommand, if set, replaces the default stop+start cycle of
 	// `zpctl reload <name>` with a one-shot command that talks to the
 	// live process via its own IPC (e.g. `nginx -s reload`). The
-	// command inherits the service's env; stdout/stderr land in the
-	// service log; non-zero exit is logged but does not kill the
-	// service. Mutually exclusive with ReloadSignal.
+	// command runs with the service's env, user, group and cwd;
+	// stdout/stderr go to zpinit's own; non-zero exit is logged but
+	// does not kill the service. Mutually exclusive with ReloadSignal.
 	ReloadCommand []string `toml:"reload_command"`
 
 	// ReloadOnChange lists the resource dimensions that, when their

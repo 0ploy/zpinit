@@ -41,7 +41,7 @@ func Spawn(cfg config.Service, baseEnv []string, r *reaper.Reaper, log *slog.Log
 		return nil, errors.New("empty command")
 	}
 
-	cred, err := serviceCredential(cfg.User, cfg.Group)
+	cred, err := Credential(cfg.User, cfg.Group)
 	if err != nil {
 		return nil, fmt.Errorf("credentials: %w", err)
 	}
@@ -119,28 +119,38 @@ func (p *Process) SignalGroup(sig syscall.Signal) error {
 	return syscall.Kill(-p.PID, sig)
 }
 
-// SpawnOneShot runs a transient command (a service's reload_command,
-// say) under the centralized reaper and returns a channel that fires
-// with the ExitInfo once the kernel reaps the child. The caller is
-// expected to read from the channel exactly once. Stdout/stderr
-// inherit zpinit's own; the operator sees the output in the
-// supervisor log.
+// SpawnOneShot runs a transient command that belongs to svc (its
+// reload_command) under the centralized reaper and returns a channel
+// that fires with the ExitInfo once the kernel reaps the child. The
+// caller is expected to read from the channel exactly once.
+//
+// The command runs as the service does: svc's user, group and cwd. A
+// reload command that ran as zpinit (root) on behalf of a service with
+// `user` set left root-owned files the service could not write.
+// Stdout/stderr inherit zpinit's own; the operator sees the output in
+// the supervisor log.
 //
 // Unlike Spawn this does not create a long-lived Process record
 // because there is no per-service state machine to drive; the
 // caller drives it directly.
-func SpawnOneShot(name string, command, env []string, r *reaper.Reaper, log *slog.Logger) (int, <-chan reaper.ExitInfo, error) {
+func SpawnOneShot(name string, svc config.Service, command, env []string, r *reaper.Reaper, log *slog.Logger) (int, <-chan reaper.ExitInfo, error) {
 	if len(command) == 0 {
 		return 0, nil, errors.New("empty command")
 	}
+	cred, err := Credential(svc.User, svc.Group)
+	if err != nil {
+		return 0, nil, fmt.Errorf("credentials: %w", err)
+	}
 	cmd := exec.Command(command[0], command[1:]...)
+	cmd.Dir = svc.Cwd
 	cmd.Env = env
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = baseSysProcAttr(true)
+	cmd.SysProcAttr.Credential = cred
 
 	proc, exitCh, err := r.SpawnTracked(func() (*os.Process, error) {
-		if err := cmd.Start(); err != nil {
+		if err := Start(cmd); err != nil {
 			return nil, err
 		}
 		return cmd.Process, nil
@@ -152,12 +162,13 @@ func SpawnOneShot(name string, command, env []string, r *reaper.Reaper, log *slo
 	return proc.Pid, exitCh, nil
 }
 
-// serviceCredential resolves a service's `user` / `group` the way every
-// other child of zpinit is resolved (ResolveIdentity: the wrap CMD, exec
+// Credential resolves a service's `user` / `group` the way every other
+// child of zpinit is resolved (ResolveIdentity: the wrap CMD, exec
 // sessions): the user's supplementary groups from /etc/group, and a
 // numeric uid with no passwd entry runs with gid 0. Neither set means
-// nil: the service inherits zpinit's identity.
-func serviceCredential(userStr, groupStr string) (*syscall.Credential, error) {
+// nil: the child inherits zpinit's identity. A child given a non-nil
+// result must be started with Start.
+func Credential(userStr, groupStr string) (*syscall.Credential, error) {
 	if userStr == "" && groupStr == "" {
 		return nil, nil
 	}

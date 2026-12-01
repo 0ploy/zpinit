@@ -25,6 +25,16 @@
 
 ### Changed
 
+- **`reload_command` and `[ready]` probes run as the service's
+  user.** Both now run with the service's `user`, `group` and `cwd`;
+  before, they ran as zpinit (root) from zpinit's working directory
+  whatever the service declared. A relative path in either command now
+  resolves against `cwd`, and files they create belong to the service
+  instead of root. If a service sets `user` and its reload command or
+  probe needs root (a root-owned pid file or socket), that command
+  stops working: check before upgrading. Services without `user` are
+  unaffected.
+
 - **`zpctl help` is grouped, shorter, and goes to stdout.** Commands
   are sorted into sections (services, inspect, configuration,
   supervisor), one line each in one aligned column, followed by the

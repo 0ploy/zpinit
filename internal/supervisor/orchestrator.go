@@ -263,8 +263,8 @@ func serviceSpawner(r *reaper.Reaper, log *slog.Logger) Spawner {
 }
 
 func serviceOneShotSpawner(r *reaper.Reaper, log *slog.Logger) OneShotSpawner {
-	return func(name string, command, env []string) (<-chan reaper.ExitInfo, error) {
-		_, ch, err := service.SpawnOneShot(name, command, env, r, log)
+	return func(name string, svc config.Service, command, env []string) (<-chan reaper.ExitInfo, error) {
+		_, ch, err := service.SpawnOneShot(name, svc, command, env, r, log)
 		return ch, err
 	}
 }
@@ -458,7 +458,7 @@ func (o *Orchestrator) finishReadiness(ctx context.Context, r *Runner) error {
 		return nil
 	}
 	env := service.MergeEnv(r.BaseEnv(), cfg.Env)
-	if err := waitReady(ctx, cfg.Ready, env, cfg.Cwd, o.prober, o.log); err != nil {
+	if err := waitReady(ctx, cfg, env, o.prober, o.log); err != nil {
 		// A canceled ctx is a shutdown (or an abandoned wait), not a
 		// probe that ran out its timeout: on_timeout = "continue" must
 		// not turn it into "ready".

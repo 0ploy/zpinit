@@ -82,7 +82,7 @@ func newOrchFixture(t *testing.T, services []config.Service, exitCodeFrom string
 		return p, nil
 	}
 
-	prober := func(_ context.Context, cmd []string, _ []string, _ string) error {
+	prober := func(_ context.Context, cmd []string, _ []string, _ config.Service) error {
 		key := cmd[len(cmd)-1] // service name
 		f.probesMu.Lock()
 		defer f.probesMu.Unlock()

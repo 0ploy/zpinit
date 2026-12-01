@@ -70,7 +70,7 @@ func TestReloadOne_Command(t *testing.T) {
 	exitCh <- reaper.ExitInfo{PID: 9999, ExitCode: 0}
 	orch := &Orchestrator{
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		oneShot: func(name string, command, env []string) (<-chan reaper.ExitInfo, error) {
+		oneShot: func(name string, _ config.Service, command, env []string) (<-chan reaper.ExitInfo, error) {
 			gotCmd = command
 			return exitCh, nil
 		},
@@ -104,7 +104,7 @@ func TestReloadOne_CommandNonZeroExitSurfacesError(t *testing.T) {
 	exitCh <- reaper.ExitInfo{PID: 1, ExitCode: 17}
 	orch := &Orchestrator{
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		oneShot: func(_ string, _, _ []string) (<-chan reaper.ExitInfo, error) {
+		oneShot: func(_ string, _ config.Service, _, _ []string) (<-chan reaper.ExitInfo, error) {
 			return exitCh, nil
 		},
 	}
@@ -137,7 +137,7 @@ func TestReloadOne_CommandTimeout(t *testing.T) {
 	exitCh := make(chan reaper.ExitInfo)
 	orch := &Orchestrator{
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		oneShot: func(_ string, _, _ []string) (<-chan reaper.ExitInfo, error) {
+		oneShot: func(_ string, _ config.Service, _, _ []string) (<-chan reaper.ExitInfo, error) {
 			return exitCh, nil
 		},
 	}

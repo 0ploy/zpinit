@@ -24,7 +24,7 @@ func TestBoot_ReloadRemovingUnbootedServiceDoesNotKillBoot(t *testing.T) {
 	// Gate 10_a's readiness probe so the test controls exactly when
 	// boot moves past it.
 	release := make(chan struct{})
-	f.orch.prober = func(ctx context.Context, _ []string, _ []string, _ string) error {
+	f.orch.prober = func(ctx context.Context, _ []string, _ []string, _ config.Service) error {
 		select {
 		case <-release:
 			return nil

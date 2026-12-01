@@ -494,10 +494,10 @@ replicas = 1
 #                    config on HUP, php-fpm reloads on USR2, …).
 #   reload_command — exec a one-shot command that talks to the live
 #                    process via its own IPC (`nginx -s reload` over
-#                    the daemon's Unix socket, for example). Inherits
-#                    the service's env; stdout/stderr go to zpinit's
-#                    log. Non-zero exit is logged but does not kill
-#                    the service.
+#                    the daemon's Unix socket, for example). Runs as
+#                    the service does: its env, `user`, `group` and
+#                    `cwd`. stdout/stderr go to zpinit's log. Non-zero
+#                    exit is logged but does not kill the service.
 #
 reload_signal  = "HUP"
 # reload_command = ["/usr/sbin/nginx", "-s", "reload"]
@@ -546,7 +546,8 @@ stderr = "inherit"   # or "stdout": follow stdout's destination
 # compress = true      # gzip rotated copies
 
 # Optional readiness probe. Until this exits 0, the next service in
-# filename order does not start.
+# filename order does not start. Runs as the service does: its env,
+# `user`, `group` and `cwd`.
 [ready]
 command  = ["redis-cli", "ping"]
 interval = "500ms"   # delay between probe attempts

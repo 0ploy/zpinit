@@ -35,7 +35,8 @@ const reloadCommandTimeout = 30 * time.Second
 //     group. Fast, in-place; the running process re-reads its
 //     config (or whatever it's wired to do on the signal).
 //   - cfg.ReloadCommand set → spawn a transient command via the
-//     centralized reaper, with the runner's env. Used for apps
+//     centralized reaper, with the runner's env, user, group and
+//     cwd. Used for apps
 //     whose reload entry-point is a CLI (e.g. `nginx -s reload`).
 //   - neither → full stop+start cycle, identical to `zpctl restart`.
 //     Lets operators say "reload" everywhere and have it do the
@@ -85,7 +86,7 @@ func (o *Orchestrator) reloadOne(ctx context.Context, r *Runner) error {
 		env := service.MergeEnv(o.baseEnv, cfg.Env)
 		o.mu.RUnlock()
 		o.log.Info("reload: command", "service", name, "cmd", cfg.ReloadCommand)
-		exitCh, err := o.oneShot(name, cfg.ReloadCommand, env)
+		exitCh, err := o.oneShot(name, cfg, cfg.ReloadCommand, env)
 		if err != nil {
 			return fmt.Errorf("%s: reload_command start: %w", name, err)
 		}
