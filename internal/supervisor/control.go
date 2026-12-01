@@ -221,7 +221,7 @@ func (s *ControlServer) handleConn(conn net.Conn) {
 	defer conn.Close()
 	// Recover from any panic in dispatch — without this a single bad
 	// request crashes PID 1 and takes the container down. Mirrors
-	// safeReap in cmd/zpinit/main.go.
+	// safeReap in cmd/zpinit/initwrap.go.
 	defer func() {
 		if p := recover(); p != nil {
 			s.log.Error("control dispatch panic; connection dropped", "panic", p)
@@ -230,10 +230,9 @@ func (s *ControlServer) handleConn(conn net.Conn) {
 
 	// Defense in depth: filesystem perms (0600) are the first gate;
 	// SO_PEERCRED is the second. A peer with a different UID than the
-	// daemon is rejected without dispatch — covers the (narrow) case
-	// where someone slipped in an FD before the chmod and then forked
-	// across a privilege boundary, plus any future relaxation of the
-	// socket mode. No-op on non-Linux; zpinit only runs production on
+	// daemon is rejected without dispatch: covers a connection opened
+	// under the daemon's UID and then carried across a privilege
+	// boundary, plus any future relaxation of the socket mode. No-op on non-Linux; zpinit only runs production on
 	// Linux.
 	if err := authorizePeer(conn); err != nil {
 		s.log.Warn("control: peer rejected", "err", err)

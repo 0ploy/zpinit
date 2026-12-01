@@ -112,6 +112,33 @@ func TestMergeEnvFile_Cases(t *testing.T) {
 	}
 }
 
+// A value longer than bufio.Scanner's 64 KiB default (a certificate
+// bundle, a JSON blob) is still a valid variable; only a line past
+// maxEnvLine is refused, and then with its line number.
+func TestMergeEnvFile_LongLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "env")
+	big := strings.Repeat("x", 100<<10)
+	if err := os.WriteFile(path, []byte("BIG="+big+"\nAFTER=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{}
+	if err := mergeEnvFile(env, path, discardLogger()); err != nil {
+		t.Fatal(err)
+	}
+	if env["BIG"] != big || env["AFTER"] != "1" {
+		t.Errorf("len(BIG) = %d, AFTER = %q", len(env["BIG"]), env["AFTER"])
+	}
+
+	huge := "A=1\nHUGE=" + strings.Repeat("x", maxEnvLine+1) + "\n"
+	if err := os.WriteFile(path, []byte(huge), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := mergeEnvFile(map[string]string{}, path, discardLogger())
+	if err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Fatalf("err = %v, want an error naming line 2", err)
+	}
+}
+
 func TestMergeEnvFile_Missing(t *testing.T) {
 	env := map[string]string{}
 	if err := mergeEnvFile(env, "/nonexistent/path", discardLogger()); err != nil {
@@ -209,6 +236,67 @@ echo "OVERRIDE=from-script" >> "`+envFile+`"
 
 // A script that traps TERM and exits 0 must not convert a timeout
 // into success: on_failure = "fail" has to fire anyway.
+// A restarted container keeps its filesystem, env file included. Each
+// boot must start from what the scripts write now, not from what they
+// wrote last time.
+func TestRun_EnvFileFromPreviousBootIsDiscarded(t *testing.T) {
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "ep")
+	envFile := filepath.Join(tmp, "env")
+	flag := filepath.Join(tmp, "flag")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "10-env.sh"), []byte(`#!/bin/sh
+echo "ZP_LIST=item:$ZP_LIST" >> "`+envFile+`"
+if [ -e "`+flag+`" ]; then echo "ZP_FLAG=on" >> "`+envFile+`"; fi
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	boot := func(keep bool) map[string]string {
+		t.Helper()
+		out, err := Run(context.Background(), Config{
+			Dir:           dir,
+			EnvFile:       envFile,
+			KeepEnvFile:   keep,
+			ScriptTimeout: 5 * time.Second,
+			KillGrace:     500 * time.Millisecond,
+			InitialEnv:    map[string]string{"PATH": os.Getenv("PATH")},
+			Logger:        discardLogger(),
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		return out
+	}
+
+	if err := os.WriteFile(flag, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out := boot(false); out["ZP_LIST"] != "item:" || out["ZP_FLAG"] != "on" {
+		t.Fatalf("first boot: ZP_LIST=%q ZP_FLAG=%q", out["ZP_LIST"], out["ZP_FLAG"])
+	}
+	if err := os.Remove(flag); err != nil {
+		t.Fatal(err)
+	}
+	out := boot(false)
+	if out["ZP_LIST"] != "item:" {
+		t.Errorf("second boot: ZP_LIST = %q, want item: (the value grew from the previous boot's file)", out["ZP_LIST"])
+	}
+	if v, ok := out["ZP_FLAG"]; ok {
+		t.Errorf("second boot: ZP_FLAG = %q, want unset (stale from the previous boot)", v)
+	}
+
+	// KeepEnvFile (machine mode): the file was handed over for this
+	// boot and is read as it is.
+	if err := os.WriteFile(envFile, []byte("ZP_HANDED_OVER=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out := boot(true); out["ZP_HANDED_OVER"] != "1" {
+		t.Errorf("KeepEnvFile: ZP_HANDED_OVER = %q, want 1", out["ZP_HANDED_OVER"])
+	}
+}
+
 func TestRun_TimeoutWithCleanTrapExitStillFails(t *testing.T) {
 	tmp := t.TempDir()
 	dir := filepath.Join(tmp, "ep")

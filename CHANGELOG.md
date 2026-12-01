@@ -36,6 +36,16 @@
 
 ### Changed
 
+- **`reload_command` and `[ready]` probes run as the service's
+  user.** Both now run with the service's `user`, `group` and `cwd`;
+  before, they ran as zpinit (root) from zpinit's working directory
+  whatever the service declared. A relative path in either command now
+  resolves against `cwd`, and files they create belong to the service
+  instead of root. If a service sets `user` and its reload command or
+  probe needs root (a root-owned pid file or socket), that command
+  stops working: check before upgrading. Services without `user` are
+  unaffected.
+
 - **`zpctl help` is grouped, shorter, and goes to stdout.** Commands
   are sorted into sections (services, inspect, configuration,
   supervisor), one line each in one aligned column, followed by the
@@ -57,6 +67,21 @@
   keep rejecting unknown keys (only that service is skipped).
 
 ### Fixed
+
+- **`/run/zpinit/env` from the previous start was applied to the next
+  one.** A container restarted in place (`docker restart`, a restart
+  policy) keeps its filesystem, so variables an entrypoint script had
+  written stayed set even when the script no longer wrote them, and a
+  line like `PATH=/opt/bin:$PATH` grew by one entry per restart.
+  zpinit now removes the file before the first script on every start.
+  A file baked into the image is removed as well: put static defaults
+  in `[env]`.
+
+- **An `/run/zpinit/env` line over 64 KiB stopped the container from
+  starting.** A long value written by an entrypoint script (a
+  certificate bundle, a JSON blob) failed the boot with `token too
+  long`. Lines up to 1 MiB are read now, and a longer one is reported
+  with its line number.
 
 - **A log directory or log file could be created readable by root
   only.** On a small share of boots, a directory zpinit created for a
@@ -127,6 +152,13 @@
   `reloadable = false`. It is now left running and keeps its old
   values; a `reload_signal` or `reload_command` still runs, since that
   is not a restart.
+
+- **Log compression could be steered at another file.** With
+  `compress = true` and a log directory writable by the service's
+  user, that user could plant a link at the temporary name
+  `<path>.1.gz.tmp` and have zpinit change another file's timestamps
+  or, on a host without `fs.protected_hardlinks`, overwrite it. The
+  temporary file is now always created fresh and never followed.
 
 ## v0.10.0
 

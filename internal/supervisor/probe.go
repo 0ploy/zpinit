@@ -13,13 +13,15 @@ import (
 
 	"github.com/0ploy/zpinit/internal/config"
 	"github.com/0ploy/zpinit/internal/reaper"
+	"github.com/0ploy/zpinit/internal/service"
 )
 
 // Prober runs a readiness probe command and returns nil if the probe
 // reports the service is ready, or an error otherwise. It is the
 // orchestrator's only shape of dependency on actual subprocesses
-// during the boot phase, which lets tests drop in a fake.
-type Prober func(ctx context.Context, cmd []string, env []string, cwd string) error
+// during the boot phase, which lets tests drop in a fake. svc is the
+// service being probed: the probe runs with its user, group and cwd.
+type Prober func(ctx context.Context, cmd []string, env []string, svc config.Service) error
 
 // probeNull is a write-only handle to /dev/null shared by every probe
 // invocation. We don't use io.Discard because exec.Cmd allocates pipes
@@ -52,10 +54,12 @@ func openProbeNull() (*os.File, error) {
 }
 
 // defaultProber spawns the probe command via the centralized reaper.
-// stdout/stderr are discarded — probes are noisy and the result is
-// already captured in the exit code.
+// stdout/stderr are discarded: probes are noisy and the result is
+// already captured in the exit code. The probe runs as the service
+// does (user, group, cwd), so it sees the service's files the way the
+// service sees them and cannot leave root-owned ones behind.
 func defaultProber(r *reaper.Reaper, log *slog.Logger) Prober {
-	return func(ctx context.Context, cmd []string, env []string, cwd string) error {
+	return func(ctx context.Context, cmd []string, env []string, svc config.Service) error {
 		if len(cmd) == 0 {
 			return errors.New("empty probe command")
 		}
@@ -68,18 +72,22 @@ func defaultProber(r *reaper.Reaper, log *slog.Logger) Prober {
 		if err != nil {
 			return fmt.Errorf("open /dev/null for probe: %w", err)
 		}
+		cred, err := service.Credential(svc.User, svc.Group)
+		if err != nil {
+			return fmt.Errorf("probe credentials: %w", err)
+		}
 		c := exec.Command(cmd[0], cmd[1:]...)
 		c.Env = env
-		c.Dir = cwd
+		c.Dir = svc.Cwd
 		c.Stdin = nil
 		c.Stdout = devNull
 		c.Stderr = devNull
 		// Setpgid so a single Kill(-pid) reaches the probe and any
-		// subcommands it spawns. No Pdeathsig — probe is short-lived.
-		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		// subcommands it spawns. No Pdeathsig: the probe is short-lived.
+		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: cred}
 
 		proc, exitCh, err := r.SpawnTracked(func() (*os.Process, error) {
-			if err := c.Start(); err != nil {
+			if err := service.Start(c); err != nil {
 				return nil, err
 			}
 			return c.Process, nil
@@ -126,7 +134,8 @@ func defaultProber(r *reaper.Reaper, log *slog.Logger) Prober {
 // waitReady runs the probe in a loop until it returns nil or the total
 // timeout elapses. Each probe attempt inherits ctx, so cancellation
 // kills any in-flight probe immediately.
-func waitReady(ctx context.Context, ready *config.Ready, env []string, cwd string, prober Prober, log *slog.Logger) error {
+func waitReady(ctx context.Context, svc config.Service, env []string, prober Prober, log *slog.Logger) error {
+	ready := svc.Ready
 	deadline := time.Now().Add(ready.Timeout.Std())
 	probeCtx, probeCancel := context.WithDeadline(ctx, deadline)
 	defer probeCancel()
@@ -138,15 +147,14 @@ func waitReady(ctx context.Context, ready *config.Ready, env []string, cwd strin
 	defer intervalTimer.Stop()
 
 	for {
-		if err := prober(probeCtx, ready.Command, env, cwd); err == nil {
+		if err := prober(probeCtx, ready.Command, env, svc); err == nil {
 			return nil
 		} else {
 			log.Debug("probe failed; retrying", "err", err)
 		}
-		// Reset for the next interval. Since go 1.23 (go.mod declares
-		// 1.26) Reset synchronizes the channel itself, so no stale tick
-		// can be delivered after it returns; the old Stop-then-drain
-		// dance is unnecessary.
+		// Reset for the next interval. Since go 1.23 Reset synchronizes
+		// the channel itself, so no stale tick can be delivered after
+		// it returns; the old Stop-then-drain dance is unnecessary.
 		intervalTimer.Reset(ready.Interval.Std())
 		select {
 		case <-intervalTimer.C:

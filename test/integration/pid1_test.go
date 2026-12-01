@@ -170,3 +170,52 @@ stop_timeout = "3s"
 	}
 	readable("after a restart")
 }
+
+// A service's readiness probe and reload_command run as the service
+// does: its user and its cwd, not zpinit's root. And like the service
+// spawn itself, neither may cost root its view of PID 1.
+func TestProbeAndReloadCommandRunAsServiceUser(t *testing.T) {
+	docker, name, logs := pid1Container(t, map[string]string{"10_app.toml": `
+command = ["/bin/sleep", "60"]
+user = "nobody"
+cwd = "/tmp"
+restart = "always"
+stop_timeout = "3s"
+reload_command = ["/bin/sh", "-c", "id -un > reload.who"]
+
+[ready]
+command = ["/bin/sh", "-c", "id -un > probe.who"]
+interval = "100ms"
+timeout = "10s"
+`})
+
+	// Relative paths: the files land in /tmp only if the command ran
+	// in the service's cwd.
+	who := func(file string) string {
+		t.Helper()
+		var out string
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			var err error
+			if out, err = docker("exec", name, "cat", "/tmp/"+file); err == nil && strings.TrimSpace(out) != "" {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		return strings.TrimSpace(out)
+	}
+	if got := who("probe.who"); got != "nobody" {
+		t.Errorf("readiness probe ran as %q, want nobody; logs:\n%s", got, logs())
+	}
+	if out, err := docker("exec", name, "zpctl", "reload", "app"); err != nil {
+		t.Fatalf("zpctl reload: %v\n%s", err, out)
+	}
+	if got := who("reload.who"); got != "nobody" {
+		t.Errorf("reload_command ran as %q, want nobody; logs:\n%s", got, logs())
+	}
+	for _, check := range []string{"cat /proc/1/environ >/dev/null", "readlink /proc/1/exe"} {
+		if out, err := docker("exec", name, "sh", "-c", check); err != nil {
+			t.Errorf("`%s` failed: %v\n%s", check, err, out)
+		}
+	}
+}

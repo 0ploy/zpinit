@@ -415,7 +415,7 @@ func run(log *slog.Logger, opts runOpts) machine.Outcome {
 	containerEnv := entrypoint.MapFromEnviron(os.Environ())
 	initialEnv := layeredMerge(cfg.Globals.Env, containerEnv)
 
-	finalEnv, err := runEntrypoint(log, configDir, cfg, opts.skipEntrypoint, initialEnv, opts.latch)
+	finalEnv, err := runEntrypoint(log, configDir, cfg, opts.skipEntrypoint, opts.machine != nil, initialEnv, opts.latch)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return fail(1)
@@ -594,7 +594,7 @@ func detectMode(cmdline []string) mode {
 	return modeSupervise
 }
 
-func runEntrypoint(log *slog.Logger, configDir string, cfg *config.Config, skipFlag bool, initialEnv map[string]string, latch *stopLatch) (map[string]string, error) {
+func runEntrypoint(log *slog.Logger, configDir string, cfg *config.Config, skipFlag, machineMode bool, initialEnv map[string]string, latch *stopLatch) (map[string]string, error) {
 	if skipFlag {
 		log.Info("--skip-entrypoint set; skipping entrypoint.d")
 		// Return the layered initial env so globals.Env still reaches
@@ -624,6 +624,7 @@ func runEntrypoint(log *slog.Logger, configDir string, cfg *config.Config, skipF
 		OnFailure:     entrypoint.OnFailure(cfg.Globals.EntrypointOnFailure),
 		ScriptTimeout: cfg.Globals.EntrypointScriptTimeout.Std(),
 		EnvFile:       envFile,
+		KeepEnvFile:   machineMode,
 		InitialEnv:    initialEnv,
 		Logger:        log,
 	})

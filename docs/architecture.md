@@ -219,8 +219,8 @@ dispatches per runner:
 - `reload_signal` set → `SignalGroup`. In-place; the running process
   re-reads its config (or whatever it's wired to do on the signal).
 - `reload_command` set → one-shot spawned via the centralized
-  reaper. Inherits the service's env so it sees `ZPINIT_CPU_COUNT`
-  and friends. Capped at 30 s before we stop waiting on it. Non-zero
+  reaper. Runs with the service's `user`, `group` and `cwd`, and
+  inherits its env so it sees `ZPINIT_CPU_COUNT` and friends. Capped at 30 s before we stop waiting on it. Non-zero
   exit codes are surfaced as `zpctl reload` errors with the
   "service still running" qualifier, so CI pipelines that chain
   `zpctl reload && next` fail closed on a broken reload payload

@@ -268,9 +268,10 @@ new env reaches the next spawn. Long-running children can't be given
 new env retroactively; restart is the only mechanism. Services with
 `reloadable = false` keep their old env and log a warning.
 
-**`--skip-entrypoint`** still applies `[env]`. Skipping scripts only
-suppresses the `entrypoint.d/` phase; the toml layer is always
-evaluated.
+**`--skip-entrypoint`** (or `ZPINIT_SKIP_ENTRYPOINT=1` in the
+container env, for when the entrypoint cannot be changed) still
+applies `[env]`. Skipping scripts only suppresses the `entrypoint.d/`
+phase; the toml layer is always evaluated.
 
 ### Resources
 
@@ -496,10 +497,10 @@ replicas = 1
 #                    config on HUP, php-fpm reloads on USR2, …).
 #   reload_command — exec a one-shot command that talks to the live
 #                    process via its own IPC (`nginx -s reload` over
-#                    the daemon's Unix socket, for example). Inherits
-#                    the service's env; stdout/stderr go to zpinit's
-#                    log. Non-zero exit is logged but does not kill
-#                    the service.
+#                    the daemon's Unix socket, for example). Runs as
+#                    the service does: its env, `user`, `group` and
+#                    `cwd`. stdout/stderr go to zpinit's log. Non-zero
+#                    exit is logged but does not kill the service.
 #
 reload_signal  = "HUP"
 # reload_command = ["/usr/sbin/nginx", "-s", "reload"]
@@ -548,7 +549,8 @@ stderr = "inherit"   # or "stdout": follow stdout's destination
 # compress = true      # gzip rotated copies
 
 # Optional readiness probe. Until this exits 0, the next service in
-# filename order does not start.
+# filename order does not start. Runs as the service does: its env,
+# `user`, `group` and `cwd`.
 [ready]
 command  = ["redis-cli", "ping"]
 interval = "500ms"   # delay between probe attempts
@@ -609,8 +611,16 @@ silently. Non-executable files are skipped with a warning at
 Scripts can write key=value lines to `/run/zpinit/env` to export env
 vars to all services, and to a wrapped CMD. A `PATH` exported here
 also affects how the CMD binary is resolved in wrap mode, matching
-what the exec'd process will see. (Test-only: `ZPINIT_ENV_FILE`
-overrides the path.)
+what the exec'd process will see. A line may be up to 1 MiB long; a
+longer one fails the boot.
+
+zpinit removes the file before the first script on every start. A
+restarted container keeps its filesystem, and without that the values
+from the previous start would be read back in: a script has to write
+what it wants set each time it runs, and a file baked into the image
+is discarded too (put static defaults in `[env]`). The exception is
+machine mode, where the file is handed over for each boot and kept. (Test-only: `ZPINIT_ENV_FILE` overrides
+the path.)
 
 ## Validation
 

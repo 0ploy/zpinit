@@ -270,6 +270,12 @@ func backup(src *os.File, st fs.FileInfo, t Target) error {
 // writes to a temporary name and renames, so a path.gz that exists is
 // always complete. BestSpeed: this runs in PID 1 on hosts shared by
 // many containers, and log text compresses well at any level.
+//
+// The temporary file is created with O_EXCL and its times are set
+// through the open descriptor, never by name. The log directory may be
+// writable by the service's user: a file or hard link planted at the
+// temporary name must not be written through, and a symlink swapped in
+// while gzip runs must not get its target's times changed.
 func compress(path string) (err error) {
 	in, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
@@ -281,7 +287,12 @@ func compress(path string) (err error) {
 		return err
 	}
 	tmp := path + ".gz.tmp"
-	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, st.Mode().Perm())
+	// A leftover from a compression cut short (container killed
+	// mid-gzip) would fail the O_EXCL below on every later rotation.
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, st.Mode().Perm())
 	if err != nil {
 		return err
 	}
@@ -295,13 +306,14 @@ func compress(path string) (err error) {
 	if cerr := zw.Close(); err == nil {
 		err = cerr
 	}
+	if err == nil {
+		tv := syscall.NsecToTimeval(st.ModTime().UnixNano())
+		err = syscall.Futimes(int(out.Fd()), []syscall.Timeval{tv, tv})
+	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return err
-	}
-	if err = os.Chtimes(tmp, st.ModTime(), st.ModTime()); err != nil {
 		return err
 	}
 	if err = os.Rename(tmp, path+".gz"); err != nil {

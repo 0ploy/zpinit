@@ -92,7 +92,7 @@ type Orchestrator struct {
 	runners []*Runner
 
 	// runnerCtx and wg are populated by Run and used by spawnRunnerGoroutine.
-	// Each Runner derives its own cancel-able sub-context so removeService
+	// Each Runner derives its own cancel-able sub-context so removeServiceGroup
 	// can terminate its goroutine without waiting for orchestrator shutdown.
 	runnerCtx context.Context
 	wg        *sync.WaitGroup
@@ -167,7 +167,7 @@ func (o *Orchestrator) isStopping() bool {
 // the control/reload/scale paths. A panic in any goroutine kills the
 // whole process; in PID 1 that takes the container down, so fanout
 // goroutines log and drop their work instead. Mirrors safeReap in
-// cmd/zpinit/main.go.
+// cmd/zpinit/initwrap.go.
 func recoverLog(log *slog.Logger, where string) {
 	if p := recover(); p != nil {
 		log.Error("panic recovered; work dropped", "where", where, "panic", p)
@@ -280,8 +280,8 @@ func serviceSpawner(r *reaper.Reaper, log *slog.Logger) Spawner {
 }
 
 func serviceOneShotSpawner(r *reaper.Reaper, log *slog.Logger) OneShotSpawner {
-	return func(name string, command, env []string) (<-chan reaper.ExitInfo, error) {
-		_, ch, err := service.SpawnOneShot(name, command, env, r, log)
+	return func(name string, svc config.Service, command, env []string) (<-chan reaper.ExitInfo, error) {
+		_, ch, err := service.SpawnOneShot(name, svc, command, env, r, log)
 		return ch, err
 	}
 }
@@ -512,7 +512,7 @@ func (o *Orchestrator) finishReadiness(ctx context.Context, r *Runner) error {
 		return nil
 	}
 	env := service.MergeEnv(r.BaseEnv(), cfg.Env)
-	if err := waitReady(ctx, cfg.Ready, env, cfg.Cwd, o.prober, o.log); err != nil {
+	if err := waitReady(ctx, cfg, env, o.prober, o.log); err != nil {
 		// A canceled ctx is a shutdown (or an abandoned wait), not a
 		// probe that ran out its timeout: on_timeout = "continue" must
 		// not turn it into "ready".

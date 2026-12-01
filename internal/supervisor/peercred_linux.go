@@ -13,8 +13,8 @@ import (
 // authorizePeer enforces that the connecting peer's UID matches the
 // daemon's effective UID. Reads SO_PEERCRED from the underlying socket
 // FD: the kernel records peer creds at connect time, so a connection
-// that slipped through the bind→chmod window is still recognised as
-// the wrong UID.
+// from another UID is recognised as such whatever the socket's mode
+// let through.
 func authorizePeer(conn net.Conn) error {
 	uc, ok := conn.(*net.UnixConn)
 	if !ok {
