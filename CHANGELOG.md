@@ -4,6 +4,17 @@
 
 ### Added
 
+- **`zpctl upgrade` switches a running zpinit to a new binary without
+  restarting anything.** Put the new binary where the old one was and
+  run it: zpinit stays PID 1, every service keeps running with the
+  same PID, and the new version supervises them from there. It exits
+  0 when upgraded or already current and 1, with the reason, when it
+  refuses. The new binary is checked before the switch, and one that
+  cannot take over hands PID 1 back to the old one. zpinit does not
+  download the binary, and the image still needs the new version.
+  Unapplied config edits block an upgrade (run `zpctl update` first);
+  not available in machine mode. See `docs/architecture.md`,
+  "In-place upgrade".
 - **`zpctl` colours its output on a terminal.** `zpctl status` shows
   the state column in colour (green `RUNNING`, red `BACKOFF` and
   `FATAL`, yellow `STOPPED` and `EXITED`, cyan while starting or
@@ -43,7 +54,11 @@
   command still prints the help to stderr and exits 1. A mistyped
   option prints a one-line error and a pointer to `zpctl help` instead
   of the whole text.
-
+- **As PID 1, zpinit no longer sets the parent-death signal on its
+  services.** The kernel already ends every process in a container
+  when PID 1 dies, and the signal would kill services during `zpctl
+  upgrade`. `pdeathsig` in a service file now only has an effect when
+  zpinit is not PID 1, where the default is unchanged.
 - **An unknown key in `zpinit.toml` no longer stops zpinit from
   starting.** The key is named in a warning and ignored; every other
   setting in the file applies. Before, one typo or a key written for a

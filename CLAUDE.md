@@ -25,9 +25,10 @@ commit when the topic changes.
   service-file conventions (dotfile/`.disabled` skip).
 - `docs/clustering.md`: replicas, reusePort, PM2 comparison, migration.
 - `docs/architecture.md`: packages, state machine, boot/reload/shutdown,
-  reaping, control protocol (including the streaming extension).
+  reaping, in-place upgrade, control protocol (including the streaming
+  extension).
 - `docs/security.md`: threat model, control socket, log handling, env
-  injection.
+  injection, parent-death signal, in-place upgrade.
 - `docs/troubleshooting.md`: operator runbook, symptom-indexed. A new
   gotcha below with an operator-visible symptom gets an entry there in
   the same commit; this file is agent-facing, that one is not.
@@ -532,6 +533,52 @@ than moving a tag that is already pulled.
   itself is covered by `notify_linux_test.go`, which is `//go:build
   linux` and does NOT run on a macOS `make test`. See
   docs/development.md for how to run it in a container.
+
+- **In-place upgrade** (`zpctl upgrade`: `cmd/zpinit/upgrade*.go`,
+  `internal/supervisor/handover.go`, `internal/handover`). It execs a
+  new binary over PID 1 with services running, so each rule below is
+  what keeps a mistake from ending the container:
+  - `planResume` is a pure function of the state's bytes: no disk, no
+    kernel. The pre-flight check runs it in a child of the new binary
+    and the takeover runs it again; a config read from disk there
+    would make the check prove nothing. The config travels as TOML
+    text (`config.Source`), never as structs.
+  - A takeover has a point of no return: `startReapLoop` in
+    `runSupervise`. Before it nothing may reap, signal or start a
+    process (that is what lets `abortTakeover` exec the previous
+    binary back). After it nothing may be fatal: no early return, and
+    `Orchestrator.boot` never fails a resumed Run.
+  - Before `runTakeover`, nothing in `main` may exit. The new image is
+    exec'd with the OLD command line, so flags are parsed with
+    `ContinueOnError` in a takeover and an error goes to
+    `abortTakeover`. Flags are defined once (`defineFlags`) because
+    the pre-flight check parses that command line too (`checkArgs`):
+    a flag that is removed or renamed makes every instance started
+    with it un-upgradable in place, so prefer keeping it as a no-op.
+  - The control socket is handed over as a listening descriptor and
+    adopted (`AdoptListener`), not bound again. The fallback bind sits
+    where a boot's does: synchronously before `orch.Run`, because the
+    bind flips the process umask. Never retry it from a goroutine.
+  - Freeze order in the outgoing image: stop the reap loop, then park
+    the runners (`FreezeRunners`), then `SetPaused`. A runner parked
+    before the last reap misses an exit, and the export names a PID
+    that is gone.
+  - Work that an image swap would strand between two of its steps
+    (a restart between its stop and its start, a queued boot) must be
+    visible to `Quiesce`: hold `reloadMu`/`reloadBootMu`, or bracket
+    it with `beginOp`/`enterOp`. A new control verb that changes state
+    goes into `changesState`.
+  - The handover descriptors are inheritable across exactly one
+    `execve`: cleared of close-on-exec right before it, set again if
+    it fails, set first thing in the incoming image. A leaked one
+    reaches every service, and the state holds the environment.
+  - zpinit as PID 1 arms no Pdeathsig (`armPdeathsig`). `execve` ends
+    every thread but the caller's and the kernel fires the signal per
+    spawning thread, so it would SIGKILL services across an upgrade.
+    Don't re-add it; the kernel already ends the namespace with PID 1.
+  - The state format changes additively; an incompatible change bumps
+    `handover.Format`. `upgradeTestFault` is set by `-X` in the
+    integration suite only: never give it a run-time switch.
 
 - Listener replicas without app-level `SO_REUSEPORT` opt-in will
   EADDRINUSE on every replica except the first to win the bind race;

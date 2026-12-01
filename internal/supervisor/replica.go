@@ -91,18 +91,23 @@ func expandServiceToRunners(svc config.Service, baseEnv []string, spawner Spawne
 	replicated := svc.Replicas.IsReplicated()
 	out := make([]*Runner, n)
 	for i := 0; i < n; i++ {
-		perReplica := svc
-		perReplica.Log.Stdout = replicaLogPath(svc.Log.Stdout, i, replicated)
-		perReplica.Log.Stderr = replicaLogPath(svc.Log.Stderr, i, replicated)
-		env := composeReplicaEnv(baseEnv, i, replicated)
-		// NewRunnerForReplica keeps spec = svc (the unmodified
-		// service-level config) while cfg carries the per-replica
-		// log-path and env rewrites used at spawn time. servicesEqual
-		// compares specs, so this prevents per-replica rewrites from
-		// looking like a config change on every reload.
-		out[i] = NewRunnerForReplica(perReplica, svc, env, i, spawner, clock, log)
+		out[i] = newReplicaRunner(svc, i, replicated, baseEnv, spawner, clock, log)
 	}
 	return out
+}
+
+// newReplicaRunner builds the runner for replica idx of svc.
+func newReplicaRunner(svc config.Service, idx int, replicated bool, baseEnv []string, spawner Spawner, clock Clock, log *slog.Logger) *Runner {
+	perReplica := svc
+	perReplica.Log.Stdout = replicaLogPath(svc.Log.Stdout, idx, replicated)
+	perReplica.Log.Stderr = replicaLogPath(svc.Log.Stderr, idx, replicated)
+	env := composeReplicaEnv(baseEnv, idx, replicated)
+	// NewRunnerForReplica keeps spec = svc (the unmodified
+	// service-level config) while cfg carries the per-replica
+	// log-path and env rewrites used at spawn time. servicesEqual
+	// compares specs, so this prevents per-replica rewrites from
+	// looking like a config change on every reload.
+	return NewRunnerForReplica(perReplica, svc, env, idx, spawner, clock, log)
 }
 
 // composeReplicaEnv produces the env slice for replica idx of a

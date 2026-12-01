@@ -74,6 +74,7 @@ func HelpCommands() []HelpSection {
 		}},
 		{Title: "Supervisor", Entries: []HelpEntry{
 			{Name: "shutdown", Text: "Stop every service and exit. Ends the container."},
+			{Name: "upgrade [PATH]", Text: "Switch zpinit to the binary on disk, in place."},
 			{Name: "help", Text: "Show this help."},
 		}},
 	}

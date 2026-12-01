@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -15,8 +16,10 @@ import (
 	"time"
 
 	"github.com/0ploy/zpinit/internal/config"
+	"github.com/0ploy/zpinit/internal/ctlproto"
 	"github.com/0ploy/zpinit/internal/entrypoint"
 	"github.com/0ploy/zpinit/internal/execpath"
+	"github.com/0ploy/zpinit/internal/handover"
 	"github.com/0ploy/zpinit/internal/logrotate"
 	"github.com/0ploy/zpinit/internal/machine"
 	"github.com/0ploy/zpinit/internal/reaper"
@@ -49,33 +52,51 @@ func main() {
 		cadErr = machine.DisableCAD()
 	}
 
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+
+	// An in-place upgrade exec'd this image over a running zpinit: it
+	// is already somebody's PID 1 with services underneath it. Same
+	// urgency as machine mode, for the same reason: the stop signals'
+	// handlers did not survive the execve, and until they are back a
+	// SIGTERM is either dropped by the kernel or ends the process.
+	// Never in machine mode, which refuses upgrades: there the variables
+	// are only cleared, so that a kernel command line carrying one
+	// cannot make the machine's init look at a descriptor.
+	takeoverFDs, rolledBack, takingOver := handover.NoFDs(), "", false
+	if isMachine {
+		os.Unsetenv(handover.EnvFDs)
+		os.Unsetenv(handover.EnvRollback)
+	} else if takeoverFDs, rolledBack, takingOver = takeoverFromEnv(log.Warn); takingOver {
+		latch = installStopLatch(false)
+		sink = installSignalSink(false)
+	}
+
 	// The default ExitOnError would os.Exit(2) on a bad flag, which for
 	// the kernel's init is a kernel panic. In machine mode a flag error
 	// goes through the same ending as everything else (below).
-	if isMachine {
+	//
+	// A takeover must not exit on one either. It was exec'd with the
+	// previous image's command line; if this build no longer accepts
+	// that (a flag dropped or renamed since), exiting here would end
+	// PID 1 with every service under it, before the rollback could
+	// run. The pre-flight check refuses such a binary up front
+	// (checkArgs); this is the net under it.
+	if isMachine || takingOver {
 		flag.CommandLine.Init(os.Args[0], flag.ContinueOnError)
 	}
-	var (
-		showVersion    bool
-		checkConfig    string
-		configDir      string
-		skipEntrypoint bool
-		initFlag       bool
-		doctorFlag     bool
-		doctorQuiet    bool
-		planFlag       bool
-	)
-	flag.BoolVar(&showVersion, "version", false, "print version and exit")
-	flag.StringVar(&checkConfig, "check-config", "", "validate configuration in `dir` and exit")
-	flag.StringVar(&configDir, "config", defaultConfigDir, "configuration `dir`")
-	flag.BoolVar(&skipEntrypoint, "skip-entrypoint", false, "skip entrypoint.d scripts (useful for 'docker run image bash' debug shells)")
-	flag.BoolVar(&initFlag, "init", false, "wrap mode: stay resident above the CMD (fork it, reap, forward signals, exit with its status) instead of exec'ing it; also ZPINIT_INIT=1")
-	flag.BoolVar(&doctorFlag, "doctor", false, "run the pre-flight environment audit and exit (filesystem, config, runtimes, state)")
-	flag.BoolVar(&doctorQuiet, "doctor-quiet", false, "with --doctor: suppress OK rows in the output")
-	flag.BoolVar(&planFlag, "plan", false, "print the resolved boot plan and exit (dry-run; no exec, no spawn, no entrypoint.d)")
+	cli := defineFlags(flag.CommandLine)
 	flagErr := flag.CommandLine.Parse(os.Args[1:])
-
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	var (
+		showVersion    = cli.showVersion
+		checkConfig    = cli.checkConfig
+		configDir      = cli.configDir
+		skipEntrypoint = cli.skipEntrypoint
+		initFlag       = cli.initFlag
+		doctorFlag     = cli.doctorFlag
+		doctorQuiet    = cli.doctorQuiet
+		planFlag       = cli.planFlag
+		upgradeCheck   = cli.upgradeCheck
+	)
 
 	// In machine mode nothing may simply exit: PID 1 returning panics
 	// the kernel and loses unsynced writes. Every way out goes through
@@ -98,6 +119,20 @@ func main() {
 				machine.End(log, ms, machine.Outcome{Cause: machine.CauseExit, Code: 2})
 			}
 		}()
+	}
+
+	if takingOver {
+		// Nothing below this block may run before the takeover has had
+		// its chance to roll back: every one of those branches exits.
+		err := flagErr
+		if err == nil {
+			err = cli.superviseErr(flag.NArg())
+		}
+		if err != nil {
+			exit(abortTakeover(log, latch, takeoverFDs, rolledBack,
+				fmt.Errorf("this version does not accept the command line zpinit is running with: %w", err)))
+			return
+		}
 	}
 
 	if flagErr != nil {
@@ -128,9 +163,15 @@ func main() {
 		return
 	}
 
+	if upgradeCheck {
+		exit(machine.Outcome{Cause: machine.CauseExit, Code: runUpgradeCheck()})
+		return
+	}
+
 	// Container mode installs its catchers here, after the one-shot
-	// commands above, which stay interruptible with Ctrl+C.
-	if !isMachine {
+	// commands above, which stay interruptible with Ctrl+C. (A takeover
+	// installed them first thing.)
+	if !isMachine && !takingOver {
 		latch = installStopLatch(false)
 		sink = installSignalSink(false)
 	}
@@ -151,7 +192,11 @@ func main() {
 	}
 	// Being PID 1 only adds orphan reaping; zpinit always reaps its own
 	// children. So this is a fact for the log, not a warning.
-	log.Info("zpinit starting", "version", version, "pid", os.Getpid(), "context", ctxName)
+	if takingOver {
+		log.Info("zpinit taking over after an in-place upgrade", "version", version, "pid", os.Getpid(), "rollback", rolledBack != "")
+	} else {
+		log.Info("zpinit starting", "version", version, "pid", os.Getpid(), "context", ctxName)
+	}
 
 	opts := runOpts{
 		configDir:      configDir,
@@ -184,12 +229,77 @@ func main() {
 		log.Warn("machine settings file present but zpinit is not the kernel's init; ignoring it", "path", machine.SettingsPath)
 	}
 
-	o := run(log, opts)
+	var o machine.Outcome
+	if takingOver {
+		// Carry on from the previous image's state: no config from disk,
+		// no entrypoint.d, no boot.
+		o = runTakeover(log, opts, takeoverFDs, rolledBack)
+	} else {
+		o = run(log, opts)
+	}
 	o.Cause = machine.CauseExit
 	if latch.requested.Load() {
 		o.Cause = machine.CauseStop
 	}
 	exit(o)
+}
+
+// cliFlags are zpinit's command-line flags. They are defined in one
+// place because two things parse a command line: main, and the
+// pre-flight check of an in-place upgrade, which asks whether THIS
+// build would accept the command line the running zpinit was started
+// with (checkArgs).
+type cliFlags struct {
+	showVersion    bool
+	checkConfig    string
+	configDir      string
+	skipEntrypoint bool
+	initFlag       bool
+	doctorFlag     bool
+	doctorQuiet    bool
+	planFlag       bool
+	upgradeCheck   bool
+}
+
+func defineFlags(fs *flag.FlagSet) *cliFlags {
+	c := &cliFlags{}
+	fs.BoolVar(&c.showVersion, "version", false, "print version and exit")
+	fs.StringVar(&c.checkConfig, "check-config", "", "validate configuration in `dir` and exit")
+	fs.StringVar(&c.configDir, "config", defaultConfigDir, "configuration `dir`")
+	if upgradeTestFault != "drop-flag" {
+		fs.BoolVar(&c.skipEntrypoint, "skip-entrypoint", false, "skip entrypoint.d scripts (useful for 'docker run image bash' debug shells)")
+	}
+	fs.BoolVar(&c.initFlag, "init", false, "wrap mode: stay resident above the CMD (fork it, reap, forward signals, exit with its status) instead of exec'ing it; also ZPINIT_INIT=1")
+	fs.BoolVar(&c.doctorFlag, "doctor", false, "run the pre-flight environment audit and exit (filesystem, config, runtimes, state)")
+	fs.BoolVar(&c.doctorQuiet, "doctor-quiet", false, "with --doctor: suppress OK rows in the output")
+	fs.BoolVar(&c.planFlag, "plan", false, "print the resolved boot plan and exit (dry-run; no exec, no spawn, no entrypoint.d)")
+	fs.BoolVar(&c.upgradeCheck, "upgrade-check", false, "internal: read an upgrade state on stdin and report whether this binary can take over from it (run by `zpctl upgrade`)")
+	return c
+}
+
+// superviseErr reports why a parsed command line would not start a
+// supervisor: it names a command to wrap (nargs > 0) or one of the
+// flags that print something and exit. nil means it supervises.
+func (c *cliFlags) superviseErr(nargs int) error {
+	switch {
+	case nargs > 0:
+		return errors.New("it names a command, which this version would run instead of supervising")
+	case c.showVersion, c.checkConfig != "", c.doctorFlag, c.planFlag, c.upgradeCheck:
+		return errors.New("it carries a flag that makes this version print and exit")
+	}
+	return nil
+}
+
+// checkArgs reports whether this build, exec'd with args (a command
+// line without the program name), would parse them and supervise.
+func checkArgs(args []string) error {
+	fs := flag.NewFlagSet("zpinit", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	c := defineFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	return c.superviseErr(fs.NArg())
 }
 
 // runOpts is everything run needs from main.
@@ -205,6 +315,9 @@ type runOpts struct {
 	sink  *signalSink
 	// machine is the machine settings; nil in container mode.
 	machine *machine.Settings
+	// resume is set when this image took over from a previous one after
+	// an in-place upgrade (runTakeover); nil on a boot.
+	resume *resumeInfo
 }
 
 func runCheckConfig(dir string) int {
@@ -586,14 +699,35 @@ func runSupervise(log *slog.Logger, configDir string, cfg *config.Config, env ma
 	userCh := make(chan os.Signal, 8)
 	signal.Notify(userCh, syscall.SIGHUP)
 
+	// stopReap is reassigned when an upgrade that paused reaping is
+	// called off and starts a fresh loop; cleanup reads the variable.
+	//
+	// After a takeover this line is the point of no return: until here
+	// the previous image could be exec'd back and would find every child
+	// as it left it. Every inherited child is already registered with r
+	// (prepareTakeover), so the loop's first drain delivers an exit that
+	// happened during the switch to the runner that owns it.
 	stopReap := startReapLoop(log, r)
 	cleanup := func() {
 		stopReap()
 		signal.Stop(userCh)
 	}
+	// socket is where the control socket gets bound, for the life of
+	// this image: a reload that changes control_socket does not move it.
+	socket := cfg.Globals.ControlSocket
 
 	envSlice := entrypoint.SliceFromEnviron(env)
 	orch := supervisor.NewOrchestrator(cfg, envSlice, r, log)
+	if ri := opts.resume; ri != nil {
+		// The state and the way back are of no use past this point, and
+		// must not stay open: the state carries the environment.
+		for _, fd := range []int{ri.fds.State, ri.fds.Rollback} {
+			if fd >= 0 {
+				_ = syscall.Close(fd)
+			}
+		}
+		orch.SetTakeover(&supervisor.Takeover{Records: ri.state.Runners, Procs: ri.procs})
+	}
 	// On reload, recompose the per-service base env from the *new*
 	// globals.Env layered with the boot-time container env, boot-time
 	// script deltas, and the *current* resource snapshot. Scripts only
@@ -712,13 +846,57 @@ func runSupervise(log *slog.Logger, configDir string, cfg *config.Config, env ma
 		default:
 		}
 	}, log)
-	// Bind here, synchronously, and only then start the orchestrator:
-	// the bind flips the process umask for an instant, and a service
-	// spawned inside that instant would get an owner-only log directory
-	// or log file. A socket that cannot be bound is logged and the
-	// supervisor runs on without zpctl, as before.
-	if err := ctrl.Bind(cfg.Globals.ControlSocket); err != nil {
-		log.Error("control socket", "err", err)
+	// `zpctl upgrade` is carried out here, on the supervise loop, for
+	// the same reason shutdown is: it must not overlap a SIGHUP reload
+	// or the start of a teardown. The handler hands the request over and
+	// waits; if the upgrade goes through, this process is replaced and
+	// the handler with it.
+	upgradeCh := make(chan upgradeCall)
+	up := &upgrader{
+		log:          log,
+		orch:         orch,
+		reaper:       r,
+		latch:        opts.latch,
+		machine:      opts.machine != nil,
+		configDir:    configDir,
+		socket:       socket,
+		containerEnv: containerEnv,
+		scriptEnv:    scriptEnv,
+		listenerFile: ctrl.ListenerFile,
+		pauseReap:    func() { stopReap() },
+		resumeReap:   func() { stopReap = startReapLoop(log, r) },
+	}
+	ctrl.SetUpgradeFunc(func(rctx context.Context, req supervisor.UpgradeRequest) *ctlproto.Response {
+		call := upgradeCall{ctx: rctx, req: req, done: make(chan *ctlproto.Response, 1)}
+		select {
+		case upgradeCh <- call:
+			return <-call.done
+		case <-rctx.Done():
+			return up.refused("zpinit did not get to the request in time (a reload or a shutdown is in progress)")
+		}
+	})
+	// The socket is set up here, synchronously, and only then does the
+	// orchestrator start: a bind flips the process umask for an
+	// instant, and a service spawned inside that instant would get an
+	// owner-only log directory or log file. A socket that cannot be set
+	// up is logged and the supervisor runs on without zpctl, as before.
+	//
+	// After a takeover there is normally nothing to bind: the previous
+	// image passed its listening socket along, and adopting it creates
+	// no file and leaves no moment in which zpctl is refused. Only when
+	// that fails (or the previous image had no socket) is it bound
+	// afresh, at this same point, before anything can spawn.
+	var socketErr error
+	if ri := opts.resume; ri != nil && ri.fds.Listener >= 0 {
+		if socketErr = ctrl.AdoptListener(ri.fds.Listener); socketErr != nil {
+			log.Warn("could not adopt the previous control socket; binding a new one", "err", socketErr)
+			socketErr = ctrl.Bind(socket)
+		}
+	} else {
+		socketErr = ctrl.Bind(socket)
+	}
+	if socketErr != nil {
+		log.Error("control socket", "err", socketErr)
 	} else {
 		go func() {
 			if err := ctrl.Serve(ctrlCtx); err != nil {
@@ -730,9 +908,31 @@ func runSupervise(log *slog.Logger, configDir string, cfg *config.Config, env ma
 	exitCh := make(chan int, 1)
 	go func() { exitCh <- orch.Run(ctx) }()
 
+	if ri := opts.resume; ri != nil {
+		// Answer the `zpctl upgrade` that started all this, once every
+		// handed-over instance has its runner. The socket is already
+		// accepting, so the status query that is likely to follow works.
+		go func() {
+			select {
+			case <-orch.TakeoverDone():
+			case <-time.After(30 * time.Second):
+			}
+			restored, started := orch.TakeoverCounts()
+			resp := takeoverReply(ri, restored, started, socketErr)
+			if ri.rolledBack != "" {
+				log.Error("upgrade rolled back; this is the previous zpinit again", "reason", ri.rolledBack)
+			} else {
+				log.Info("upgrade complete", "from", ri.state.FromVersion, "to", version, "restored", restored, "started", started)
+			}
+			replyUpgrade(ri.fds.Reply, resp)
+		}()
+	}
+
 	// Size-based rotation of service log files. Stops with ctx: once
-	// shutdown begins nothing is worth rotating any more.
-	go logrotate.Run(ctx, logRotateInterval, orch.LogTargets, log)
+	// shutdown begins nothing is worth rotating any more. Each pass
+	// registers with the orchestrator's op gate, so an in-place upgrade
+	// waits for a rotation in progress instead of cutting it in two.
+	go logrotate.RunGated(ctx, logRotateInterval, orch.LogTargets, orch.HoldOp, log)
 
 	if opts.machine != nil {
 		startExecServer(ctx, log, opts.machine, r)
@@ -836,6 +1036,9 @@ func runSupervise(log *slog.Logger, configDir string, cfg *config.Config, env ma
 		case <-shutdownReq:
 			opts.latch.requested.Store(true)
 			return beginShutdown("zpctl shutdown")
+		case call := <-upgradeCh:
+			// Returns only if the upgrade did not happen.
+			call.done <- up.run(call.ctx, call.req)
 		case code := <-exitCh:
 			// The orchestrator ended on its own: the exit_code_from
 			// target reached a terminal state, or boot failed. Run has

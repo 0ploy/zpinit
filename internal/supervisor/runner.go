@@ -48,6 +48,9 @@ type cmdKind int
 const (
 	cmdStart cmdKind = iota
 	cmdStop
+	// cmdFreeze parks the Run loop for an in-place upgrade; see
+	// Runner.freeze in handover.go.
+	cmdFreeze
 )
 
 type command struct {
@@ -55,6 +58,8 @@ type command struct {
 	// done receives the handler's verdict (nil on success). Buffered
 	// cap 1 so Run's send never blocks on a caller that gave up.
 	done chan error
+	// freeze is set for cmdFreeze only.
+	freeze *freezeReq
 }
 
 // errBeingRemoved is returned by StartCtx when the runner has been
@@ -180,6 +185,14 @@ type Runner struct {
 	// (orchestrator boot goroutine) and reader (control-socket
 	// handler) run concurrently.
 	readyPassed bool
+
+	// adopted is set by restore: this runner took over an instance from
+	// the previous zpinit image instead of being booted (handover.go).
+	// rearmBackoff additionally tells Run to start a backoff timer,
+	// because the instance was handed over while waiting to respawn and
+	// timers do not cross execve.
+	adopted      bool
+	rearmBackoff bool
 }
 
 // markRemoving latches the runner for removal: every subsequent
@@ -335,6 +348,9 @@ func (r *Runner) Run(ctx context.Context) {
 		timers.cancelBackoff()
 		timers.cancelStopKill()
 	}()
+	if r.takeRearmBackoff() {
+		timers.backoff = r.clock.NewTimer(r.cfg.BackoffInitial.Std())
+	}
 
 	for {
 		var exitCh <-chan reaper.ExitInfo
@@ -354,6 +370,12 @@ func (r *Runner) Run(ctx context.Context) {
 			return
 
 		case cmd := <-r.cmds:
+			if cmd.kind == cmdFreeze {
+				if r.park(ctx, cmd.freeze, timers) {
+					return
+				}
+				continue
+			}
 			var err error
 			switch cmd.kind {
 			case cmdStart:

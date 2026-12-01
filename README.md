@@ -375,6 +375,7 @@ zpctl tail [--follow|-f] NAME[/N] # last 8KB; --follow streams new lines (Ctrl-C
 zpctl update [NAME...]        # apply config changes (= SIGHUP); NAME = scoped to those services
 zpctl reread                  # dry-run config diff
 zpctl shutdown                # stop every service and exit PID 1 (ends the container)
+zpctl upgrade [PATH]          # switch zpinit to the binary now on disk; services keep running
 zpctl help
 ```
 
@@ -459,6 +460,20 @@ this is a human-driven command, not a polling target.
 log lines as they're appended, including across logrotate-style
 file rotation (detected by inode change). Ctrl-C or any client
 disconnect ends the stream cleanly.
+
+`zpctl upgrade` switches the running zpinit to a new binary without
+restarting the container or any service. Put the new binary where the
+old one was (write it next to it and rename it over; zpinit does not
+download anything) and run the command: zpinit checks the new binary,
+hands it its state and replaces itself with it. It stays PID 1, the
+services keep their PIDs. Exit `0` means upgraded, or already running
+that binary (so a config management tool can run it on every pass);
+`1` means refused, with the reason, and the running zpinit untouched.
+It is for containers that should not be restarted for a zpinit update;
+the image still has to carry the new version, or the next container
+start brings the old one back. What it checks, what it refuses and
+what can go wrong:
+[docs/architecture.md](docs/architecture.md#in-place-upgrade).
 
 ## Validate before deploy
 

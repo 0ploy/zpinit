@@ -43,3 +43,10 @@ type serviceProcessAdapter struct{ p *service.Process }
 func (a *serviceProcessAdapter) PID() int                           { return a.p.PID }
 func (a *serviceProcessAdapter) Exit() <-chan reaper.ExitInfo       { return a.p.Exit }
 func (a *serviceProcessAdapter) SignalGroup(s syscall.Signal) error { return a.p.SignalGroup(s) }
+
+// Pdeathsig reports whether the child has the parent-death SIGKILL
+// armed. Not part of Process: only the upgrade's export asks, through
+// pdeathsigger, and a fake that does not care need not answer.
+func (a *serviceProcessAdapter) Pdeathsig() bool { return a.p.Pdeathsig }
+
+type pdeathsigger interface{ Pdeathsig() bool }

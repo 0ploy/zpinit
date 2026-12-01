@@ -251,7 +251,8 @@ the wait rather than blocking shutdown forever.
 
 **Fix.** Nothing inside the container can force it; resolve the blocked
 I/O on the host. zpinit stays responsive meanwhile, and the child dies
-with PID 1 via `Pdeathsig` when the container exits.
+with PID 1 when the container exits (the kernel ends every process in
+the container along with it).
 
 ## `zpctl` says connection refused or permission denied
 
@@ -297,6 +298,74 @@ file never blocks a start.
 configuration without starting anything, use `zpinit --plan`,
 `zpinit --check-config DIR` or `zpinit --doctor`. Two supervisors on
 purpose need distinct `control_socket` paths.
+
+## `zpctl upgrade` was refused
+
+**Symptom.** `zpctl upgrade` exits 1 with `upgrade refused: ...` or
+`upgrade not possible right now: ...`. Either way the running zpinit
+is untouched and every service is as it was.
+
+**Why and fix, by message.**
+
+- `not possible right now: ...; try again`: something was in flight
+  (a reload, a service still booting or stopping, another `zpctl`
+  command, a readiness probe). Run it again. Right after a `zpctl
+  update` that added services, wait until they are `RUNNING`.
+- `the configuration on disk is not the one that is running`: a file
+  was edited and not applied. The message lists which. Run `zpctl
+  update`, or revert the edit, then upgrade. `zpctl reread` shows the
+  same difference.
+- `... changed (reloadable = false ...)`: the file of a service that
+  is exempt from reloads was edited. `zpctl update` will not apply
+  that, so the upgrade stays blocked until the file is reverted.
+- `did not pass the pre-flight check: ...`: the file at the path is
+  not a zpinit that can take over from this one. The text after the
+  colon is what the new binary said. `flag provided but not defined:
+  -upgrade-check` means it is a zpinit older than the upgrade feature;
+  `exec format error` means the wrong architecture; `does not accept
+  ...` names a service file the new version rejects (`<new binary>
+  --check-config /etc/zpinit` shows the details), or the command line
+  zpinit was started with, when the new version has dropped one of
+  its flags. That last case needs a container restart with the new
+  command line; it cannot be upgraded in place.
+- `... would be killed by the upgrade`: zpinit is not PID 1 here and
+  the named services carry the parent-death signal. Set `pdeathsig =
+  false` in their files, `zpctl update`, then upgrade.
+- `nothing to do` although a new binary was installed: the old file
+  was moved aside rather than replaced, and zpinit followed it. Name
+  the new file: `zpctl upgrade /usr/local/bin/zpinit`.
+
+## An upgrade failed after it started
+
+**Symptom.** `zpctl upgrade` exits 1 with `upgrade failed and was
+rolled back; zpinit <old version> is still running: <reason>`.
+
+**Why.** The new binary passed the pre-flight check and then could not
+take over. It handed PID 1 back to the previous binary, which resumed
+with every service still running. Nothing was restarted.
+
+**Check.** `zpctl status` works and shows the same PIDs as before. The
+container log has the new binary's error (`could not take over from
+the previous zpinit`). `ps` now lists PID 1 under a number instead of
+`zpinit`: the previous binary was started from an open descriptor, and
+that is its name until the next upgrade or restart. It is cosmetic.
+
+**Fix.** Report the reason; it is a bug in the new binary. Put the
+previous binary back on disk so the next container start and the
+running process agree.
+
+**Symptom.** The message is `upgrade FAILED and could not be rolled
+back`, the log says `zpinit is running DEGRADED`, and `zpctl` gets
+connection refused.
+
+**Why.** Neither binary could take over. zpinit chose to stay alive as
+a bare init over exiting, because exiting ends every process in the
+container. The services are running but nothing restarts them and
+there is no control socket.
+
+**Fix.** Restart the container when the workload allows it. `docker
+stop` still works: zpinit asks every process to terminate, waits up to
+10 seconds, and exits.
 
 ## `zpctl status` shows EXITED, not STOPPED
 

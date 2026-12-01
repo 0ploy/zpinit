@@ -182,6 +182,12 @@ func (o *Orchestrator) OnResourceChange(change resources.Change) {
 		return
 	}
 
+	// Counted as in flight for an in-place upgrade (handover.go), from
+	// here to the end of the scale apply; the reload fanout below counts
+	// itself. An upgrade never replaces the image halfway through one.
+	o.enterOp()
+	defer o.endOp()
+
 	o.reloadMu.Lock()
 	newEnv := change.Snapshot.EnvVars()
 	o.SetResourceEnv(newEnv)
@@ -280,7 +286,9 @@ func (o *Orchestrator) OnResourceChange(change resources.Change) {
 		o.log.Info("resource change: fanout skipped; supervisor shutting down")
 		return
 	}
+	o.enterOp()
 	go func() {
+		defer o.endOp()
 		defer recoverLog(o.log, "reload-on-change fanout")
 		if wg != nil {
 			defer wg.Done()

@@ -28,6 +28,8 @@ func TestIsLongRunningCmd(t *testing.T) {
 		{[]string{"signal", "api", "HUP"}, false},
 		{[]string{"tail", "api"}, false},
 		{[]string{"ready"}, false},
+		{[]string{"upgrade"}, true},
+		{[]string{"upgrade", "/usr/local/bin/zpinit"}, true},
 	}
 	for _, c := range cases {
 		if got := isLongRunningCmd(c.args); got != c.want {

@@ -98,12 +98,16 @@ func main() {
 	// daemon only ever sees native syntax and migrating fleets keep
 	// working against any daemon version. Done before dialing so a
 	// malformed target fails locally without a socket round-trip.
-	translated, err := translateTargets(args[1:])
-	if err != nil {
-		errorf("%v", err)
-		os.Exit(ctlproto.CodeUnknownService)
+	// (`upgrade` takes a path, not a target: a ':' in it is just a
+	// character.)
+	if args[0] != "upgrade" {
+		translated, err := translateTargets(args[1:])
+		if err != nil {
+			errorf("%v", err)
+			os.Exit(ctlproto.CodeUnknownService)
+		}
+		args = append(args[:1], translated...)
 	}
-	args = append(args[:1], translated...)
 
 	// The wire protocol is space-delimited, one request per line: an
 	// argument containing whitespace would silently re-split into
@@ -197,6 +201,11 @@ func isStreamingCmd(args []string) bool {
 func isLongRunningCmd(args []string) bool {
 	switch args[0] {
 	case "restart", "update", "reload":
+		return true
+	case "upgrade":
+		// The daemon checks the new binary, comes to rest and replaces
+		// itself; the answer is written by whichever zpinit is in charge
+		// afterwards. If none is, the connection closes with it.
 		return true
 	case "start":
 		// Position-independent --wait, like the daemon's flag handling.

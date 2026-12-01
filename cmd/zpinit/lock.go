@@ -33,5 +33,24 @@ func lockInstance(socket string) error {
 		}
 		return fmt.Errorf("flock %s: %w", path, err)
 	}
+	instanceLockFD = fd
 	return nil
+}
+
+// instanceLockFD is the descriptor holding the instance lock, or -1
+// when this process holds none. An in-place upgrade passes it to the
+// next image through execve (a flock belongs to the open file, so it
+// stays held across the exec): releasing and re-taking it would leave a
+// gap in which a second zpinit could win the lock and start everything
+// twice.
+var instanceLockFD = -1
+
+// adoptInstanceLock takes over a lock descriptor inherited from the
+// previous image.
+func adoptInstanceLock(fd int) {
+	if fd < 0 {
+		return
+	}
+	syscall.CloseOnExec(fd)
+	instanceLockFD = fd
 }
