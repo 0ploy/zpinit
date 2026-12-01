@@ -38,6 +38,18 @@ func fdCount(t *testing.T) int {
 // deferred close must apply to the *current* file, not the one open
 // when the defer was installed. A regression leaks one log FD per
 // follow session that spanned a rotation.
+// streamPath opens path the way cmdTailFollow does and runs the follow
+// loop on it. An open failure is reported as a body line so a test
+// waiting on output sees it instead of timing out.
+func streamPath(ctx context.Context, conn net.Conn, pc *ctlproto.Conn, path string) {
+	f, st, err := openRegularNoFollow(path)
+	if err != nil {
+		_ = pc.WriteBodyLine("open: " + err.Error())
+		return
+	}
+	streamFile(ctx, conn, pc, path, f, st, testLog())
+}
+
 func TestStreamFile_RotationDoesNotLeakFD(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "app.log")
@@ -56,7 +68,7 @@ func TestStreamFile_RotationDoesNotLeakFD(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		streamFile(ctx, srv, pc, path, testLog())
+		streamPath(ctx, srv, pc, path)
 	}()
 
 	// Drain body lines; net.Pipe is synchronous so the reader must be
@@ -126,7 +138,7 @@ func followHarness(t *testing.T, path string) (<-chan string, func()) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		streamFile(ctx, srv, pc, path, testLog())
+		streamPath(ctx, srv, pc, path)
 	}()
 	lines := make(chan string, 64)
 	go func() {
@@ -280,16 +292,13 @@ func TestStreamFile_CopytruncateRestartsFromTop(t *testing.T) {
 // stream goroutine (and its socket + log FDs) survives until
 // supervisor shutdown, because disconnect is otherwise only visible
 // through a failed write and an idle file never triggers one.
-func TestFollow_ClientDisconnectEndsStream(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "app.log")
-	if err := os.WriteFile(path, []byte("hello\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
+// followServer starts a control server with one service "app" logging
+// to logPath and returns its socket path.
+func followServer(t *testing.T, logPath string) string {
+	t.Helper()
 	svc := config.Service{
 		Name: "app", Filename: "10_app.toml",
-		Command: []string{"true"}, Log: config.Logging{Stdout: path},
+		Command: []string{"true"}, Log: config.Logging{Stdout: logPath},
 	}
 	o := &Orchestrator{log: testLog(), cfg: &config.Config{Globals: config.Globals{ExitCodeFrom: "default"}}}
 	o.runners = []*Runner{NewRunner(svc, nil, 0, nil, nil, testLog())}
@@ -304,7 +313,7 @@ func TestFollow_ClientDisconnectEndsStream(t *testing.T) {
 	t.Cleanup(func() { os.RemoveAll(sockDir) })
 	sock := filepath.Join(sockDir, "ctl.sock")
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	t.Cleanup(cancel)
 	go func() {
 		if err := s.Listen(ctx, sock); err != nil {
 			t.Errorf("Listen: %v", err)
@@ -320,6 +329,50 @@ func TestFollow_ClientDisconnectEndsStream(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	return sock
+}
+
+// A log file that cannot be opened must fail the request through the
+// status line, the only part of a streaming response that becomes
+// zpctl's exit code. It used to answer "0 ok" and put the open error
+// in the body, so a script following a log that was never created saw
+// success.
+func TestFollow_MissingLogFileIsAnError(t *testing.T) {
+	sock := followServer(t, filepath.Join(t.TempDir(), "never-created.log"))
+
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	pc := ctlproto.NewConn(conn)
+	if err := pc.WriteRequest(&ctlproto.Request{Verb: "tail", Args: []string{"--follow", "app"}}); err != nil {
+		t.Fatal(err)
+	}
+	code, msg, err := pc.ReadStatusLine()
+	if err != nil {
+		t.Fatalf("status line: %v", err)
+	}
+	if code != ctlproto.CodeFailed {
+		t.Errorf("status code = %d (%q), want %d", code, msg, ctlproto.CodeFailed)
+	}
+	if !strings.Contains(msg, "never-created.log") {
+		t.Errorf("status message %q should name the file", msg)
+	}
+	// The stream still ends with a terminator and carries no body.
+	if line, done, err := pc.ReadBodyLine(); err != nil || !done {
+		t.Errorf("after the status line: line=%q done=%v err=%v, want the terminator", line, done, err)
+	}
+}
+
+func TestFollow_ClientDisconnectEndsStream(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "app.log")
+	if err := os.WriteFile(path, []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sock := followServer(t, path)
 
 	baseline := runtime.NumGoroutine()
 

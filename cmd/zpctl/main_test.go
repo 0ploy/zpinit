@@ -2,21 +2,36 @@ package main
 
 import "testing"
 
-func TestIsWaitCmd(t *testing.T) {
+func TestIsLongRunningCmd(t *testing.T) {
 	cases := []struct {
 		args []string
 		want bool
 	}{
+		// Waiting for readiness: boot_timeout + probe timeout.
 		{[]string{"start", "--wait", "api"}, true},
 		{[]string{"start", "api", "--wait"}, true},
 		{[]string{"restart", "--wait", "all"}, true},
+		// Waiting for services to stop: stop_timeout + grace per
+		// filename group.
+		{[]string{"restart", "api"}, true},
+		{[]string{"update"}, true},
+		{[]string{"update", "api"}, true},
+		{[]string{"reload", "api"}, true},
+		// Everything else answers at once and keeps the deadline, so a
+		// wedged daemon cannot hang a status poll.
 		{[]string{"start", "api"}, false},
-		{[]string{"stop", "--wait", "api"}, false}, // stop never waits
+		{[]string{"stop", "api"}, false}, // answered once the stop is queued
+		{[]string{"shutdown"}, false},    // answered before teardown begins
+		{[]string{"status"}, false},
 		{[]string{"status", "--wait"}, false},
+		{[]string{"reread"}, false},
+		{[]string{"signal", "api", "HUP"}, false},
+		{[]string{"tail", "api"}, false},
+		{[]string{"ready"}, false},
 	}
 	for _, c := range cases {
-		if got := isWaitCmd(c.args); got != c.want {
-			t.Errorf("isWaitCmd(%v) = %v, want %v", c.args, got, c.want)
+		if got := isLongRunningCmd(c.args); got != c.want {
+			t.Errorf("isLongRunningCmd(%v) = %v, want %v", c.args, got, c.want)
 		}
 	}
 }
