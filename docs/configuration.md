@@ -165,7 +165,9 @@ backups     = 10                 # rotated copies kept per file; 0 = truncate on
 compress    = false              # gzip rotated copies (<path>.1.gz)
 ```
 
-`control_socket` sets where the daemon binds. On the client side,
+`control_socket` sets where the daemon binds. A supervising zpinit
+also holds a lock on `<control_socket>.lock` so that a second
+supervisor on the same socket refuses to start. On the client side,
 `zpctl` resolves the socket from `--socket PATH`, then the
 `ZPINIT_SOCKET` environment variable, then the `/run/zpinit.sock`
 default. Point a config-management tool that shells out to `zpctl` at a

@@ -11,6 +11,17 @@
   Syntax errors and invalid values are still fatal, and service files
   keep rejecting unknown keys (only that service is skipped).
 
+### Fixed
+
+- **Starting `zpinit` a second time no longer takes over a running
+  supervisor.** Running `zpinit` without a command inside a container
+  where it is already PID 1 reran `entrypoint.d`, started every service
+  a second time, and replaced the control socket, so `zpctl` could not
+  reach the real supervisor again until the container was restarted.
+  A supervising zpinit now holds a lock on `<control_socket>.lock`, and
+  a second start exits with status 1 and a message instead. The lock
+  only protects against instances of this version or newer.
+
 ## v0.10.0
 
 ### Added

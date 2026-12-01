@@ -271,6 +271,23 @@ func run(log *slog.Logger, opts runOpts) machine.Outcome {
 		log.Error("config: service file skipped (failed to parse/validate)", "file", fe.File, "err", fe.Err)
 	}
 
+	// A second supervisor on the same control socket must stop here,
+	// before entrypoint.d: it would rerun the boot scripts, start every
+	// service a second time next to the running ones, and take the
+	// socket away from the daemon that owns them.
+	if len(cmdline) == 0 {
+		switch err := lockInstance(cfg.Globals.ControlSocket); {
+		case errors.Is(err, errAlreadyRunning):
+			fmt.Fprintf(os.Stderr, "zpinit: already running: another zpinit holds %s. Use zpctl to manage its services; not starting a second supervisor.\n", lockPath(cfg.Globals.ControlSocket))
+			return fail(1)
+		case err != nil:
+			// No lock is not a reason to keep PID 1 down (read-only
+			// or missing directory); the socket bind reports the same
+			// problem right after.
+			log.Warn("instance lock unavailable; a second zpinit would not be refused", "err", err)
+		}
+	}
+
 	r := reaper.New(log)
 	if opts.machine != nil {
 		// Attribute SIGKILL deaths to the OOM killer from the kernel
