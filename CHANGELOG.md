@@ -27,6 +27,16 @@
 
 ### Fixed
 
+- **A stop during startup no longer counts as a failed boot.** A
+  `docker stop` or pod deletion that arrived while a service was still
+  starting or its `[ready]` probe was still polling made zpinit log
+  `boot failed` and exit 1, so every rollout that replaced a container
+  mid-start looked like a crash. zpinit now shuts down as it does after
+  boot: same teardown, same exit code (0, or the `exit_code_from`
+  service's), and services that had not started yet are not started.
+  With `on_timeout = "continue"` the interrupted probe is no longer
+  logged as passed.
+
 - **Starting `zpinit` a second time no longer takes over a running
   supervisor.** Running `zpinit` without a command inside a container
   where it is already PID 1 reran `entrypoint.d`, started every service
@@ -35,6 +45,21 @@
   A supervising zpinit now holds a lock on `<control_socket>.lock`, and
   a second start exits with status 1 and a message instead. The lock
   only protects against instances of this version or newer.
+
+- **`zpctl restart`, `update` and `reload` no longer give up after 30
+  seconds.** When a service needed close to 30s or more to stop, or an
+  `update` restarted several services in a row, `zpctl` printed `read
+  response: i/o timeout` and exited 2 ("daemon unreachable") while
+  zpinit went on to finish the operation. These verbs now wait for the
+  daemon's answer, which is bounded by the services' `stop_timeout`.
+
+- **`zpctl tail` could print a block of NUL bytes.** When the log was
+  rotated (truncated) at the moment `tail` read it, the output ended
+  in up to 8 KiB of NULs. `tail` now returns only what it read.
+
+- **`zpctl tail --follow` on a missing or unreadable log file exited
+  0.** The error was printed as if it were log output. It now fails
+  with exit 1, like `tail` without `--follow`.
 
 - **`reserve_memory` at or above the container's memory limit made
   services see unlimited memory.** The subtraction ended at

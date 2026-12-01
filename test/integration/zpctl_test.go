@@ -342,3 +342,47 @@ stop_timeout = "1s"
 		t.Fatalf("zpinit did not exit after shutdown\nstderr:\n%s", stderr.String())
 	}
 }
+
+// `tail --follow` on a log file that is not there must fail with exit
+// 1, like the one-shot `tail`. It used to answer "0 ok", print the
+// open error as if it were log output, and exit 0, so a script
+// following a log that was never created saw success.
+func TestTailFollowMissingLogFails(t *testing.T) {
+	cfg := t.TempDir()
+	socket := filepath.Join(t.TempDir(), "zpinit.sock")
+	logPath := filepath.Join(t.TempDir(), "app.log")
+	writeFile(t, filepath.Join(cfg, "zpinit.toml"), fmt.Sprintf("control_socket = %q\n", socket))
+	writeFile(t, filepath.Join(cfg, "services", "10_app.toml"), fmt.Sprintf(`
+command = ["/bin/sh", "-c", "sleep 30"]
+restart = "always"
+stop_timeout = "1s"
+
+[log]
+stdout = %q
+`, logPath))
+
+	zp, stderr := startZpinit(t, cfg, socket)
+	defer stopZpinit(t, zp)
+	zpctl := zpctlRunner(t, socket)
+	if !waitForRunning(zpctl, "app", 3*time.Second) {
+		t.Fatalf("app never RUNNING\nstderr:\n%s", stderr.String())
+	}
+	// zpinit creates the file at spawn; take it away again to get the
+	// "log is not there" case without a service that never started.
+	if _, ok := waitForFile(logPath, 3*time.Second); !ok {
+		t.Fatalf("log file never created\nstderr:\n%s", stderr.String())
+	}
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{{"tail", "--follow", "app"}, {"tail", "app"}} {
+		out, code := zpctl(args...)
+		if code != 1 {
+			t.Errorf("zpctl %s exit = %d, want 1:\n%s", strings.Join(args, " "), code, out)
+		}
+		if !strings.Contains(out, "app.log") {
+			t.Errorf("zpctl %s should name the missing file:\n%s", strings.Join(args, " "), out)
+		}
+	}
+}
