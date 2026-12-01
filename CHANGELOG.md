@@ -27,6 +27,16 @@
 
 ### Fixed
 
+- **A stop during startup no longer counts as a failed boot.** A
+  `docker stop` or pod deletion that arrived while a service was still
+  starting or its `[ready]` probe was still polling made zpinit log
+  `boot failed` and exit 1, so every rollout that replaced a container
+  mid-start looked like a crash. zpinit now shuts down as it does after
+  boot: same teardown, same exit code (0, or the `exit_code_from`
+  service's), and services that had not started yet are not started.
+  With `on_timeout = "continue"` the interrupted probe is no longer
+  logged as passed.
+
 - **Starting `zpinit` a second time no longer takes over a running
   supervisor.** Running `zpinit` without a command inside a container
   where it is already PID 1 reran `entrypoint.d`, started every service

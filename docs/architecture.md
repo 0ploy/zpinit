@@ -73,7 +73,11 @@ gives up) with FATAL.
    service is left in whatever state it reached and stays visible in
    `zpctl status`, later services still boot, and PID 1 keeps running.
    Only initial boot consults it; a reload-added service that fails to
-   boot has never been able to abort the container.
+   boot has never been able to abort the container. A stop signal
+   that arrives while boot is still running is not a boot failure:
+   boot stops where it is (a probe in flight is canceled, later
+   services are never started) and the normal shutdown path below
+   takes over, with its exit code.
 
 ## Reload
 
