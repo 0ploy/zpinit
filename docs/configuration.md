@@ -341,6 +341,13 @@ scale_down_after = "30s"
 poll_interval    = "15m"
 ```
 
+`reserve_memory` must stay below the container's memory limit. If it
+is as large as the limit or larger (one `zpinit.toml` for a whole
+fleet, landing in a small sidecar), zpinit does not apply it: services
+see the full detected limit and the boot log carries a warning.
+Subtracting would leave `0`, which `ZPINIT_MEMORY_BYTES` defines as
+"unlimited".
+
 Byte sizes accept `K`/`KB`/`Ki`/`KiB` (and `M`, `G`) suffixes:
 unsuffixed digits and `B`/`KB`/`MB`/`GB` use 1000-base; `Ki`/`Mi`/`Gi`
 and the `iB` forms use 1024-base. `reserve_cpu` is a non-negative
@@ -363,6 +370,9 @@ a service that wants them refreshed on its next respawn opts in with
 `reload_on_change`. A reload that adds the first such service starts
 the watcher; removing the last one does not stop it again (it keeps
 running until the container restarts). Boot logs which way it went.
+A watcher started that way begins from the boot-time values: if the
+limits changed while it was off, it reports that within the debounce
+window like any other change.
 
 The `[resources]` values themselves (reserves and debounce windows)
 are read once at boot; a `zpctl update` after editing them has no
@@ -431,7 +441,13 @@ stop_timeout = "10s"
 pdeathsig = true
 
 # Default true. Set false if the service should be left alone across
-# config reloads (a long-running batch job, for example).
+# config reloads (a long-running batch job, for example). zpinit then
+# never restarts it on its own: not for a changed service file, not
+# for a changed [env], and not for a resource change it subscribes to
+# through reload_on_change (including the implicit subscription of
+# replicas = "auto"). A reload_signal / reload_command still runs on a
+# resource change, because that reloads in place. `zpctl restart` and
+# `zpctl reload NAME` are operator actions and always work.
 reloadable = true
 
 # Number of independent supervised copies of `command`. Accepts an
@@ -486,7 +502,8 @@ reload_signal  = "HUP"
 # service whenever the listed dimension's exposed value moves
 # (after the configured scale_up_after / scale_down_after
 # debounce). The action is whatever reload_signal / reload_command
-# declares, falling back to full restart. Unset means the operator
+# declares, falling back to full restart (skipped, with a log line,
+# for a service with reloadable = false). Unset means the operator
 # must run `zpctl reload` manually to apply changes; an explicit
 # empty list (`reload_on_change = []`) opts out (relevant when
 # replicas = "auto", which otherwise defaults to ["cpu","memory"]).

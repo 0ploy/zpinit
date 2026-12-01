@@ -318,7 +318,8 @@ func run(log *slog.Logger, opts runOpts) machine.Outcome {
 	// env that the wrapped CMD or supervised services see. Highest
 	// precedence so a stale container/script value can't shadow the
 	// detected truth; [env] validation rejects the keys upfront anyway.
-	snap := resources.Detect().WithReserves(
+	detected := resources.Detect()
+	snap := detected.WithReserves(
 		cfg.Globals.Resources.ReserveCPU,
 		cfg.Globals.Resources.ReserveMemory.Bytes(),
 	)
@@ -331,6 +332,13 @@ func run(log *slog.Logger, opts runOpts) machine.Outcome {
 		"cpu_quota", resourceEnv[resources.EnvCPUQuota],
 		"memory_bytes", snap.MemoryBytes,
 	)
+	if reserve := cfg.Globals.Resources.ReserveMemory.Bytes(); resources.ReserveExceedsMemory(detected, reserve) {
+		// Typical cause: one zpinit.toml for the whole fleet, sized for
+		// the big containers, landing in a small sidecar. Subtracting
+		// would leave 0, which every consumer reads as "unlimited".
+		log.Warn("reserve_memory is not below the container's memory limit; not applied, services see the full limit",
+			"reserve_memory", reserve, "memory_limit", detected.MemoryBytes)
+	}
 	if !snap.CgroupResolved && opts.machine == nil {
 		// We could not tie this process to its own cgroup, so the
 		// numbers above may be the HOST's rather than the container's.
@@ -622,7 +630,7 @@ func runSupervise(log *slog.Logger, configDir string, cfg *config.Config, env ma
 	sub, unsubscribe := watcher.Subscribe()
 	defer unsubscribe()
 	if cfg.NeedsResourceWatch() {
-		watcher.Start(watcherCtx)
+		watcher.Start(watcherCtx, orch.CurrentSnapshot())
 	} else {
 		// Nothing consumes resource deltas in this container. Polling
 		// anyway would cost every container sharing the host a wakeup
@@ -647,7 +655,12 @@ func runSupervise(log *slog.Logger, configDir string, cfg *config.Config, env ma
 		if !needsResourceWatch {
 			return
 		}
-		if watcher.Start(watcherCtx) {
+		// The baseline is what the orchestrator acts on, which on this
+		// path is still the boot-time detection: the reload that fired
+		// this hook resolved `replicas = "auto"` from it. If the limits
+		// moved since boot, the watcher's first observation reports
+		// that as an ordinary change.
+		if watcher.Start(watcherCtx, orch.CurrentSnapshot()) {
 			log.Info("resource watcher started; a reload added a service that needs live resource detection")
 		}
 	})
@@ -656,19 +669,21 @@ func runSupervise(log *slog.Logger, configDir string, cfg *config.Config, env ma
 			select {
 			case <-watcherCtx.Done():
 				return
-			case change := <-sub:
-				// Recover per dispatch: a panic in the resource-change
-				// path would otherwise kill PID 1 (this goroutine has no
-				// other backstop), converting a config hiccup into a
-				// container death. Drop the delta and keep watching.
-				func() {
+			case <-sub:
+				// The received Change is only a wake-up; syncResources
+				// reads what to apply from the watcher itself.
+				syncResources(watcher.Current, orch.CurrentSnapshot, func(change resources.Change) {
+					// Recover per dispatch: a panic in the resource-change
+					// path would otherwise kill PID 1 (this goroutine has
+					// no other backstop), converting a config hiccup into
+					// a container death. Drop the delta and keep watching.
 					defer func() {
 						if p := recover(); p != nil {
 							log.Error("resource-change dispatch panic; delta dropped", "panic", p)
 						}
 					}()
 					orch.OnResourceChange(change)
-				}()
+				})
 			}
 		}
 	}()

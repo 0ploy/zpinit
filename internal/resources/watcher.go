@@ -141,7 +141,9 @@ func (w *Watcher) Current() Snapshot {
 // Change every time a debounced commit happens, and a cleanup
 // function the caller must invoke when done. A slow subscriber
 // drops events: we keep the producer non-blocking so one wedged
-// consumer can't pin the watcher goroutine. Channels are not
+// consumer can't pin the watcher goroutine. A subscriber that must
+// not miss state therefore treats a receive as "something changed"
+// and reads Current() for what. Channels are not
 // closed on Start exit; ctx cancellation stops the producer and
 // the channels stay drainable.
 //
@@ -173,28 +175,43 @@ func (w *Watcher) Subscribe() (<-chan Change, func()) {
 	return ch, cleanup
 }
 
-// Start primes the current Snapshot from a synchronous Detect and
-// launches the polling goroutine. Idempotent: a second Start on the
-// same Watcher is a no-op.
+// Start launches the watch goroutine with baseline as the committed
+// state. Idempotent: a second Start on the same Watcher is a no-op.
 //
-// Returns true only for the call that actually started polling. The
+// baseline is the snapshot the subscriber already acts on (the
+// orchestrator's), NOT a fresh detection. The loop observes once as
+// soon as it runs, so a limit that moved between the caller's
+// detection and this call goes through the normal debounce and is
+// emitted as a Change. Priming from a fresh Detect instead (as Start
+// once did) swallowed exactly that delta: a watcher started lazily by
+// a reload, long after boot, took the current limits as its baseline
+// and stayed silent while the orchestrator kept the boot-time ones.
+//
+// Returns true only for the call that actually started watching. The
 // watcher is started lazily (see Config.NeedsResourceWatch): main.go
 // skips it at boot when no service consumes resource deltas and calls
 // Start again from the config-commit hook if a reload introduces one.
 // Reporting the transition here lets that caller log it without
 // tracking a flag of its own, which would need its own lock: the hook
 // runs on the control-socket goroutine, not the supervise loop.
-func (w *Watcher) Start(ctx context.Context) bool {
+func (w *Watcher) Start(ctx context.Context, baseline Snapshot) bool {
 	w.mu.Lock()
 	if w.started {
 		w.mu.Unlock()
 		return false
 	}
-	w.current = Detect().WithReserves(w.reserveCPU, w.reserveMem)
+	w.current = baseline
 	w.started = true
 	w.mu.Unlock()
 	go w.loop(ctx)
 	return true
+}
+
+// detect is one observation: a full Detect with the configured
+// reservations applied. raw is the unreserved result.
+func (w *Watcher) detect() (snap, raw Snapshot) {
+	raw = Detect()
+	return raw.WithReserves(w.reserveCPU, w.reserveMem), raw
 }
 
 func (w *Watcher) loop(ctx context.Context) {
@@ -205,9 +222,6 @@ func (w *Watcher) loop(ctx context.Context) {
 	if w.notifier != nil {
 		notifyCh = w.notifier.C()
 		defer w.notifier.close()
-		// Arm before the first select so a quota write landing between
-		// Start's priming Detect and the loop is not missed.
-		w.notifier.rearm()
 	}
 
 	poll := time.NewTicker(w.pollEvery)
@@ -256,7 +270,7 @@ func (w *Watcher) loop(ctx context.Context) {
 		if w.notifier != nil {
 			w.notifier.rearm()
 		}
-		snap := Detect().WithReserves(w.reserveCPU, w.reserveMem)
+		snap, _ := w.detect()
 		w.mu.Lock()
 		current := w.current
 		w.mu.Unlock()
@@ -296,6 +310,15 @@ func (w *Watcher) loop(ctx context.Context) {
 		observe()
 	}
 
+	// First observation, before the first select. It arms the notifier
+	// and THEN detects, in that order (observe does both), so a limit
+	// write can no longer fall between a priming detection and the
+	// first arm and wait for the backstop. It is also what reconciles
+	// the caller's baseline with the limits as they are now. It does
+	// not open a cooldown window: the first real wake is still
+	// observed at once.
+	observe()
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -330,11 +353,15 @@ func (w *Watcher) loop(ctx context.Context) {
 			// Re-detect at commit time. The pending state may have
 			// drifted between the trigger and now, in which case we
 			// abandon this commit and let the next poll decide.
-			snap := Detect().WithReserves(w.reserveCPU, w.reserveMem)
+			snap, raw := w.detect()
 			pendingSnap := *pending
 			cancelDebounce()
 			if !exposedEqual(snap, pendingSnap) {
 				continue
+			}
+			if ReserveExceedsMemory(raw, w.reserveMem) {
+				w.log.Warn("reserve_memory is not below the memory limit; not applied, services see the full limit",
+					"reserve_memory", w.reserveMem, "memory_limit", raw.MemoryBytes)
 			}
 			w.commit(snap)
 		}
@@ -365,9 +392,10 @@ func (w *Watcher) commit(snap Snapshot) {
 		select {
 		case ch <- change:
 		default:
-			// Subscriber not draining; drop. Resource-change events
-			// are state-deltas, not commands; a missed delta is
-			// recoverable from Current() on the next subscriber wake.
+			// Subscriber not draining; drop. A Change in the channel
+			// is a wake-up, not the state: the subscriber reconciles
+			// against Current() after every dispatch (syncResources in
+			// cmd/zpinit), so a dropped commit is still applied.
 		}
 	}
 }

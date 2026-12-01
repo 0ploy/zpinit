@@ -41,10 +41,15 @@ func printPlan(w io.Writer, configDir string, cmdline []string) int {
 		fmt.Fprintf(os.Stderr, "skipped %s: %s\n", fe.File, fe.Err.Error())
 	}
 
-	snap := resources.Detect().WithReserves(
+	detected := resources.Detect()
+	snap := detected.WithReserves(
 		cfg.Globals.Resources.ReserveCPU,
 		cfg.Globals.Resources.ReserveMemory.Bytes(),
 	)
+	if reserve := cfg.Globals.Resources.ReserveMemory.Bytes(); resources.ReserveExceedsMemory(detected, reserve) {
+		fmt.Fprintf(os.Stderr, "warning: reserve_memory (%d bytes) is not below the memory limit (%d bytes); not applied, services see the full limit\n",
+			reserve, detected.MemoryBytes)
+	}
 	cfg.Services = supervisor.ResolveAutoReplicasAtBoot(cfg.Services, snap)
 
 	mode := "supervise"

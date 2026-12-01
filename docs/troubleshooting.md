@@ -81,6 +81,29 @@ reload_on_change = ["cpu", "memory"]
 The boot log then shows `watching cgroup limit files for changes`. See
 [configuration.md](configuration.md#resources).
 
+A service with `reloadable = false` and neither `reload_signal` nor
+`reload_command` is the exception: the watcher runs, but zpinit will
+not restart that service to hand it the new values. The log says
+`reloadable=false and no reload_signal/reload_command; not restarting`
+on each change. It sees the new values the next time it is restarted
+by hand or respawns after a crash.
+
+## `ZPINIT_MEMORY_BYTES` is the full container limit although `reserve_memory` is set
+
+**Symptom.** Services see the whole memory limit, and the boot log
+carries `reserve_memory is not below the container's memory limit; not
+applied`.
+
+**Why.** The reserve is as large as the limit or larger, typically a
+`zpinit.toml` shared across a fleet and sized for the big containers.
+Subtracting it would leave `0`, and `ZPINIT_MEMORY_BYTES=0` means
+"unlimited": services would size themselves for the host and be
+OOM-killed. zpinit reports the real limit instead.
+
+**Fix.** Lower `reserve_memory` for that image, or raise the
+container's memory limit above it. `zpinit --plan` prints the same
+warning without starting anything.
+
 ## A service crash-loops to FATAL with EADDRINUSE
 
 **Symptom.** `zpctl status` shows `FATAL`; the log shows every replica

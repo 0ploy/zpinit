@@ -36,6 +36,33 @@
   a second start exits with status 1 and a message instead. The lock
   only protects against instances of this version or newer.
 
+- **`reserve_memory` at or above the container's memory limit made
+  services see unlimited memory.** The subtraction ended at
+  `ZPINIT_MEMORY_BYTES=0`, which means "unlimited", so a small
+  container under a fleet-wide reserve sized its services for the host
+  and got OOM-killed. Such a reserve is now not applied: services see
+  the real limit, and boot and `zpinit --plan` print a warning.
+
+- **A service with `replicas = "auto"` or `reload_on_change` added by
+  a reload could run on stale CPU and memory values.** In a container
+  that booted without such a service, limits changed afterwards
+  (`docker update`, in-place resize) were not picked up when the first
+  one was added: it got the boot-time replica count and `ZPINIT_*`
+  values until the limits changed again. They are now corrected within
+  the usual debounce window.
+
+- **Several quick limit changes could leave services on the
+  second-to-last value.** A change that arrived while zpinit was still
+  scaling down for the previous one was lost. zpinit now always ends
+  up on the latest limits.
+
+- **`reloadable = false` was ignored on resource changes.** A service
+  with `reload_on_change`, or with `replicas = "auto"` (which implies
+  it), was restarted on every CPU or memory limit change even with
+  `reloadable = false`. It is now left running and keeps its old
+  values; a `reload_signal` or `reload_command` still runs, since that
+  is not a restart.
+
 ## v0.10.0
 
 ### Added

@@ -146,7 +146,7 @@ func TestWatcher_InotifyDrivesCommitWithoutPolling(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w.Start(ctx)
+	w.Start(ctx, primed(w))
 
 	// Give the loop a moment to arm before the write.
 	time.Sleep(100 * time.Millisecond)

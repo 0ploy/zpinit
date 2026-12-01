@@ -50,7 +50,9 @@ gives up) with FATAL.
    v2 / v1 and `/proc`, taking the min of all sources. A failed
    resolution sets `Snapshot.CgroupResolved = false`, which warns at
    boot and is a `--doctor` finding: the numbers may be the host's. Reservations from
-   `[resources]` are subtracted; the result is exported as
+   `[resources]` are subtracted (a `reserve_memory` that would use up
+   the whole memory limit is not applied and warns instead, because 0
+   means "unlimited"); the result is exported as
    `ZPINIT_CPU_COUNT`, `ZPINIT_CPU_QUOTA`, and `ZPINIT_MEMORY_BYTES`
    at the top of the env precedence chain so neither container env
    nor entrypoint scripts can shadow the detected values. Validation
@@ -121,6 +123,12 @@ service still arms it (`Watcher.Start` is idempotent and reports
 whether it was the call that started polling). The transition is
 one-way: removing the last such service leaves the watcher running.
 
+`Start` takes the snapshot the orchestrator is acting on as its
+baseline and observes once as soon as the loop runs. A watcher started
+by a reload hours after boot therefore reports limits that moved in
+the meantime as an ordinary change, instead of adopting them silently
+while the orchestrator keeps the boot-time values.
+
 When started, the watcher's trigger is **inotify, not polling**. It
 arms `IN_MODIFY` watches on the cgroup limit files of the RESOLVED
 cgroup directory (`cgroupLimitPaths`: the v2 and v1 paths together,
@@ -169,14 +177,24 @@ the list of dimensions (`"cpu"`, `"memory"`) that moved. A
 transient flip that returns to baseline within the debounce window
 emits nothing.
 
-The orchestrator's `OnResourceChange` consumes the channel:
+The subscription channel holds one `Change` and the watcher never
+blocks on it, so a commit made while the previous one is still being
+applied (a scale-down waits out `stop_timeout`) can be dropped. A
+receive is therefore only a wake-up: the dispatch loop
+(`syncResources`) reads the watcher's current snapshot, derives the
+changed dimensions by comparing it with the snapshot the orchestrator
+has applied, and repeats until the two agree.
+
+The orchestrator's `OnResourceChange` does the applying:
 it updates the internal `resourceEnv` (so the next reload-driven
 recompose of baseEnv sees the new values), recomposes baseEnv via
 the installed builder so freshly-spawned children pick up the new
 env, then fans out a reload action to every runner whose
 `reload_on_change` list intersects the changed dimensions.
-Sub-integer quota wobble that doesn't move the floor is invisible
-by construction.
+A service with `reloadable = false` and neither `reload_signal` nor
+`reload_command` is left out of the fanout: its reload would be a
+restart. Sub-integer quota wobble that doesn't move the floor is
+invisible by construction.
 
 Together the gate and the inotify trigger make an idle container's
 resource tracking free: containers with no `replicas = "auto"` /

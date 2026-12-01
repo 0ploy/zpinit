@@ -84,6 +84,57 @@ func newBubbleWatcher(upAfter, downAfter time.Duration) *Watcher {
 	return w
 }
 
+// primed is the baseline a caller holds when nothing moved since its
+// own detection: the limits as they are right now.
+func primed(w *Watcher) Snapshot {
+	snap, _ := w.detect()
+	return snap
+}
+
+// A watcher started lazily (by a reload, long after boot) is handed the
+// orchestrator's boot-time snapshot. If the limits moved in between,
+// the first observation must report that as a change. Start used to
+// prime itself from a fresh detection, so the delta was swallowed: the
+// service ran with 8 replicas in a 2-CPU container until the limits
+// moved again.
+func TestWatcher_StartReportsDriftFromBaseline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cg, proc := newTestRoots(t)
+		writeCgroupV2(t, cg, 200000, 100000, 1<<30) // now: 2 CPUs, 1 GiB
+		writeProc(t, proc, 8, 16<<30)
+
+		w := newBubbleWatcher(20*time.Millisecond, 50*time.Millisecond)
+		// An hour: only the observation at start can see the drift.
+		w.SetPollInterval(time.Hour)
+		sub, _ := w.Subscribe()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		stale := Snapshot{CPUQuota: 8, CPUCount: 8, MemoryBytes: 1 << 30, CgroupResolved: true}
+		if !w.Start(ctx, stale) {
+			t.Fatal("Start = false on first call")
+		}
+		if got := w.Current(); got.CPUCount != 8 {
+			t.Fatalf("Current right after Start = %+v, want the baseline", got)
+		}
+
+		select {
+		case c := <-sub:
+			if c.Snapshot.CPUCount != 2 {
+				t.Errorf("CPUCount = %d, want 2", c.Snapshot.CPUCount)
+			}
+			if len(c.Dimensions) != 1 || c.Dimensions[0] != DimCPU {
+				t.Errorf("Dimensions = %v, want [cpu]", c.Dimensions)
+			}
+		case <-time.After(time.Minute):
+			t.Fatal("drift between baseline and current limits was never reported")
+		}
+		if got := w.Current(); got.CPUCount != 2 {
+			t.Errorf("Current after the commit = %+v, want 2 CPUs", got)
+		}
+	})
+}
+
 func TestWatcher_NoChangeNoEmit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cg, proc := newTestRoots(t)
@@ -96,7 +147,7 @@ func TestWatcher_NoChangeNoEmit(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		w.Start(ctx)
+		w.Start(ctx, primed(w))
 
 		select {
 		case c := <-sub:
@@ -119,7 +170,7 @@ func TestWatcher_ScaleUpCommitsAfterDebounce(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		w.Start(ctx)
+		w.Start(ctx, primed(w))
 
 		// Bump CPU to 4 cores.
 		writeCgroupV2(t, cg, 400000, 100000, 1<<30)
@@ -150,7 +201,7 @@ func TestWatcher_ScaleDownUsesLongerDebounce(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		w.Start(ctx)
+		w.Start(ctx, primed(w))
 
 		// Drop to 2 CPUs.
 		writeCgroupV2(t, cg, 200000, 100000, 1<<30)
@@ -185,7 +236,7 @@ func TestWatcher_TransientFlipDoesNotEmit(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		w.Start(ctx)
+		w.Start(ctx, primed(w))
 
 		// Bump to 4, then revert to 2 within the debounce window.
 		writeCgroupV2(t, cg, 400000, 100000, 1<<30)
@@ -213,7 +264,7 @@ func TestWatcher_SubIntegerWobbleDoesNotEmit(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		w.Start(ctx)
+		w.Start(ctx, primed(w))
 
 		// Move quota to 1.4 (floor still 1).
 		writeCgroupV2(t, cg, 140000, 100000, 1<<30)
@@ -238,7 +289,7 @@ func TestWatcher_MemoryChange(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		w.Start(ctx)
+		w.Start(ctx, primed(w))
 
 		// Bump memory to 2 GiB; CPU unchanged.
 		writeCgroupV2(t, cg, 200000, 100000, 2<<30)
@@ -268,7 +319,7 @@ func TestWatcher_CurrentSeedsAtStart(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		w.Start(ctx)
+		w.Start(ctx, primed(w))
 
 		// Allow the goroutine a tick to settle but we don't actually
 		// need it: Start primes Current synchronously.
@@ -289,7 +340,7 @@ func TestWatcher_StopCancelsLoop(t *testing.T) {
 		w.SetPollInterval(10 * time.Millisecond)
 
 		ctx, cancel := context.WithCancel(context.Background())
-		w.Start(ctx)
+		w.Start(ctx, primed(w))
 		cancel()
 		// synctest.Wait drains the bubble: it returns once the loop
 		// goroutine has observed the cancel and exited, so a regression
