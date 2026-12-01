@@ -54,14 +54,17 @@ so the new PID is registered atomically, closing the spawn-then-track race
 for fast-dying children.
 
 **Control socket has two layered access gates.** Filesystem: bind runs
-under `syscall.Umask(0o077)` so the socket is born `0700`, then explicit
-`chmod 0600`. Without the umask flip the socket is briefly `0755` and a
-non-root local process wins a TOCTOU race. Peer credentials: every
-accepted connection is gated by `SO_PEERCRED` (`authorizePeer` in
-`peercred_linux.go`), rejected unless the peer UID equals the daemon's
-effective UID. Linux only; the macOS dev stub returns nil. If you loosen
-socket perms to allow non-root operators, lift the peer-cred check rather
-than widen the chmod.
+under `syscall.Umask(0o177)` so the socket is born `0600`. Without the
+umask flip the socket is briefly `0755` and a non-root local process
+wins a TOCTOU race. No chmod after the bind (`os.Chmod` follows
+symlinks). Umask is process-global, so `ControlServer.Bind` runs
+synchronously in `main` BEFORE `orch.Run`: bound concurrently, a
+service spawn inside the flip got an owner-only log directory or file.
+Peer credentials: every accepted connection is gated by `SO_PEERCRED`
+(`authorizePeer` in `peercred_linux.go`), rejected unless the peer UID
+equals the daemon's effective UID. Linux only; the macOS dev stub
+returns nil. If you loosen socket perms to allow non-root operators,
+lift the peer-cred check rather than widen the socket mode.
 
 **Machine mode is detected, never configured.** PID 1 in the kernel's
 initial PID namespace (`machine.Detect`) is the only switch for

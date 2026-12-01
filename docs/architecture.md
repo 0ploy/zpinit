@@ -475,12 +475,16 @@ rather than the dead offset.
 
 Two layered gates:
 
-1. **Filesystem.** Umask is tightened to `0o077` across the bind so
-   the socket is born `0700`; an explicit `chmod 0600` follows as
-   belt-and-braces. Without the umask flip, `bind(2)` creates the
-   socket as `0777 & ~umask` (typically `0755`) for the few
-   microseconds before chmod — long enough for a non-root local
-   process to `connect()` and keep the FD past chmod.
+1. **Filesystem.** Umask is set to `0o177` across the bind so the
+   socket is born `0600`. Without the umask flip, `bind(2)` creates
+   the socket as `0777 & ~umask` (typically `0755`), and a chmod
+   afterwards comes too late: a non-root local process can
+   `connect()` in between and keep the FD. There is deliberately no
+   chmod at all, because `chmod(2)` follows symlinks and the path
+   could be swapped in a directory another UID can write to. Umask is
+   process-global, so the bind runs synchronously before the
+   orchestrator starts: a service spawned inside the flip would get an
+   owner-only log directory or log file.
 2. **Peer credentials.** Every accepted connection is gated by
    `SO_PEERCRED`: peer UID must equal the daemon's effective UID.
    Connections from any other UID are rejected without dispatch and

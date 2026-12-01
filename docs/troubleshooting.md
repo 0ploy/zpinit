@@ -459,6 +459,24 @@ say otherwise logs to `<dir>/<name>.log` and `<dir>/<name>.err.log`,
 so an empty `docker logs` is expected there. `zpinit --plan` prints
 each service's resolved destinations.
 
+## A log directory or log file is only readable by root
+
+**Symptom.** A directory zpinit created for a `[log]` path is `0700`,
+or a log file is `0600`, instead of `0755` / `0644`. A non-root
+service or a log shipper gets `permission denied` on it.
+
+**Why.** Versions up to 0.10.0 bound the control socket while the
+first services were already starting. The bind tightens the process
+umask for an instant, and a log directory or file created in that
+instant kept the tight mode. It happened on a small share of boots. On
+a volume the mode outlives the container, so the symptom can show up
+long after the boot that caused it.
+
+**Fix.** `chmod 755` the directory and `chmod 644` the files once.
+Current versions bind the socket before any service is spawned and
+create both with the ordinary modes; an existing directory or file is
+never re-chmodded.
+
 ## A log file suddenly got small, or lines are missing around a rotation
 
 **Why.** zpinit rotates log files by size (`[log] max_size`, 50MiB by

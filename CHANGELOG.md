@@ -34,6 +34,15 @@
 
 ### Fixed
 
+- **A log directory or log file could be created readable by root
+  only.** On a small share of boots, a directory zpinit created for a
+  `[log]` path came out `0700`, or the log file `0600`, so non-root
+  services and log shippers were locked out; on a volume that survived
+  container restarts. The control socket is now set up before any
+  service starts, which removes the cause. Directories and files that
+  already have the wrong mode are not corrected: see
+  `docs/troubleshooting.md`.
+
 - **A stop during startup no longer counts as a failed boot.** A
   `docker stop` or pod deletion that arrived while a service was still
   starting or its `[ready]` probe was still polling made zpinit log

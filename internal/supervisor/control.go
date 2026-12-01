@@ -45,8 +45,10 @@ type ControlServer struct {
 	// the supervisor shuts down. Streaming handlers (tail --follow)
 	// derive their context from it so a parked follow goroutine is
 	// torn down on shutdown instead of surviving to process exit. Set
-	// once in Listen before any connection goroutine is spawned.
+	// once in Serve before any connection goroutine is spawned.
 	listenCtx context.Context
+	// listener is the bound socket, set by Bind and consumed by Serve.
+	listener net.Listener
 }
 
 // readRequestTimeout caps how long a client may take to send the
@@ -69,34 +71,45 @@ func NewControlServer(orch *Orchestrator, shutdownFn func(), log *slog.Logger) *
 	return &ControlServer{orch: orch, shutdown: shutdownFn, log: log}
 }
 
-// Listen binds a Unix socket at path (mode 0600) and serves until ctx
-// is canceled. Removes any stale socket file before binding.
+// Bind creates the control socket at path, mode 0600, and returns
+// without serving. Removes any stale socket file first.
 //
-// Umask is tightened to 0o077 across the bind so the socket is born
-// 0700 from the kernel's perspective; without that, the bind creates
-// the file as 0777&~umask (typically 0755) and a non-root local
-// process can connect during the window between bind and the chmod
-// below. Umask is process-global, but at this point in startup no
-// other goroutine is creating files (entrypoint.d already finished;
-// runner goroutines are spawned later by the orchestrator), so the
-// flip is safe. The chmod is kept as belt-and-braces.
-func (s *ControlServer) Listen(ctx context.Context, path string) error {
-	// Recorded before the accept loop so streaming handlers can derive
-	// a context that is canceled on shutdown. Safe to store without a
-	// lock: this write happens-before any handleConn goroutine, which
-	// are only spawned below in this same goroutine.
-	s.listenCtx = ctx
+// The socket is created under umask 0o177, so the kernel creates it
+// 0600 and it is never reachable by another UID, not even for the
+// instant a bind-then-chmod sequence would leave. There is no chmod
+// afterwards: os.Chmod follows symlinks, so in a socket directory
+// writable by another UID it could be steered at an arbitrary file.
+//
+// Umask is process-global, so Bind must run while nothing else in the
+// process creates files: main calls it synchronously BEFORE the
+// orchestrator starts. Bound concurrently with Orchestrator.Run (as it
+// once was), the first service's log directory or log file could be
+// created inside the window and end up owner-only, which on a volume
+// outlives the container. Don't move the call back into a goroutine.
+func (s *ControlServer) Bind(path string) error {
 	_ = os.Remove(path)
-	old := syscall.Umask(0o077)
+	old := syscall.Umask(0o177)
 	l, err := net.Listen("unix", path)
 	syscall.Umask(old)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", path, err)
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		l.Close()
-		return fmt.Errorf("chmod %s: %w", path, err)
+	s.listener = l
+	return nil
+}
+
+// Serve accepts connections on the socket Bind created until ctx is
+// canceled. Calling it without a successful Bind is an error.
+func (s *ControlServer) Serve(ctx context.Context) error {
+	l := s.listener
+	if l == nil {
+		return errors.New("control socket not bound")
 	}
+	// Recorded before the accept loop so streaming handlers can derive
+	// a context that is canceled on shutdown. Safe to store without a
+	// lock: this write happens-before any handleConn goroutine, which
+	// are only spawned below in this same goroutine.
+	s.listenCtx = ctx
 
 	go func() {
 		<-ctx.Done()
@@ -121,6 +134,16 @@ func (s *ControlServer) Listen(ctx context.Context, path string) error {
 		}
 		go s.handleConn(conn)
 	}
+}
+
+// Listen is Bind followed by Serve, for callers with no ordering
+// constraint against file creation elsewhere in the process (tests).
+// Production binds and serves separately; see Bind.
+func (s *ControlServer) Listen(ctx context.Context, path string) error {
+	if err := s.Bind(path); err != nil {
+		return err
+	}
+	return s.Serve(ctx)
 }
 
 func (s *ControlServer) handleConn(conn net.Conn) {

@@ -711,11 +711,20 @@ func runSupervise(log *slog.Logger, configDir string, cfg *config.Config, env ma
 		default:
 		}
 	}, log)
-	go func() {
-		if err := ctrl.Listen(ctrlCtx, cfg.Globals.ControlSocket); err != nil {
-			log.Error("control socket", "err", err)
-		}
-	}()
+	// Bind here, synchronously, and only then start the orchestrator:
+	// the bind flips the process umask for an instant, and a service
+	// spawned inside that instant would get an owner-only log directory
+	// or log file. A socket that cannot be bound is logged and the
+	// supervisor runs on without zpctl, as before.
+	if err := ctrl.Bind(cfg.Globals.ControlSocket); err != nil {
+		log.Error("control socket", "err", err)
+	} else {
+		go func() {
+			if err := ctrl.Serve(ctrlCtx); err != nil {
+				log.Error("control socket", "err", err)
+			}
+		}()
+	}
 
 	exitCh := make(chan int, 1)
 	go func() { exitCh <- orch.Run(ctx) }()

@@ -51,7 +51,7 @@ stop_timeout = "1s"
 		t.Fatalf("beta never RUNNING\nstderr:\n%s", stderr.String())
 	}
 
-	// Control socket is born 0600 (umask-tightened bind + chmod).
+	// Control socket is born 0600 (umask-tightened bind, no chmod).
 	if fi, err := os.Stat(socket); err != nil {
 		t.Errorf("stat socket: %v", err)
 	} else if fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm() != 0o600 {
