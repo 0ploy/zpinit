@@ -108,12 +108,13 @@ func main() {
 	defer conn.Close()
 
 	streaming := isStreamingCmd(args)
-	// `start --wait` / `restart --wait` block server-side for up to a
-	// service's boot_timeout + [ready].timeout, which can exceed the
-	// 30s default. The daemon bounds its own handler and always writes
-	// a response, so we just skip the fixed client deadline for these
-	// (as we do for streaming) and trust the server-side budget.
-	longRunning := !streaming && isWaitCmd(args)
+	// Verbs that wait for services to stop, or for one to become
+	// ready, run server-side for as long as the daemon budgets them
+	// (see isLongRunningCmd), which can exceed the 30s default. The daemon
+	// bounds its own handler and always writes a response, so we skip
+	// the fixed client deadline for these (as we do for streaming) and
+	// trust the server-side budget.
+	longRunning := !streaming && isLongRunningCmd(args)
 	if !streaming && !longRunning {
 		_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 	}
@@ -166,17 +167,26 @@ func isStreamingCmd(args []string) bool {
 	return false
 }
 
-// isWaitCmd reports whether the verb+args is a `start --wait` or
-// `restart --wait`, which can block server-side past the 30s default
-// client deadline. Mirrors the daemon's flag handling (position-
-// independent --wait).
-func isWaitCmd(args []string) bool {
-	if args[0] != "start" && args[0] != "restart" {
-		return false
-	}
-	for _, a := range args[1:] {
-		if a == "--wait" {
-			return true
+// isLongRunningCmd reports whether the daemon may legitimately take
+// longer than the 30s default client deadline to answer. It lists the
+// verbs whose handler waits for services to stop: restart / update /
+// reload run for up to stop_timeout plus grace per filename group
+// (reload_command adds its own timeout), and `start --wait` /
+// `restart --wait` for boot_timeout plus the probe timeout on top.
+// With a fixed deadline, `zpctl restart` on a service that needs 30s
+// to stop reported "daemon unreachable" (exit 2) while the daemon went
+// on to finish the restart. `stop` and `shutdown` are not in the list:
+// the daemon answers both as soon as the request is queued.
+func isLongRunningCmd(args []string) bool {
+	switch args[0] {
+	case "restart", "update", "reload":
+		return true
+	case "start":
+		// Position-independent --wait, like the daemon's flag handling.
+		for _, a := range args[1:] {
+			if a == "--wait" {
+				return true
+			}
 		}
 	}
 	return false

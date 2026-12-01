@@ -73,7 +73,11 @@ gives up) with FATAL.
    service is left in whatever state it reached and stays visible in
    `zpctl status`, later services still boot, and PID 1 keeps running.
    Only initial boot consults it; a reload-added service that fails to
-   boot has never been able to abort the container.
+   boot has never been able to abort the container. A stop signal
+   that arrives while boot is still running is not a boot failure:
+   boot stops where it is (a probe in flight is canceled, later
+   services are never started) and the normal shutdown path below
+   takes over, with its exit code.
 
 ## Reload
 
@@ -407,10 +411,17 @@ emits one compact JSON object per body line (NDJSON), never
 pretty-printed multi-line JSON, because every body line is run through
 `sanitizeLine`. `resolve` returns a single JSON line the same way.
 
-`start --wait` / `restart --wait` are non-streaming but can run for a
-service's `boot_timeout` plus its `[ready].timeout`; the handler's
-dispatch budget is extended to cover that and the client skips its
-fixed 30s read deadline for them (as it does for streaming verbs).
+`restart`, `update` and `reload` are non-streaming but wait for the
+affected services to stop, up to one `stop_timeout` plus grace per
+filename group, and `start --wait` / `restart --wait` run for a
+service's `boot_timeout` plus its `[ready].timeout` on top. The
+handler's dispatch budget covers that, and the client skips its fixed
+30s deadline for exactly these verbs (as it does for streaming ones):
+the daemon bounds the handler and always answers, so a client deadline
+shorter than the daemon's budget only produced a false exit 2 while
+the operation completed. Every other verb keeps the 30s deadline;
+that includes `stop` and `shutdown`, which are answered as soon as the
+request is queued and do not wait for the service to end.
 `update NAME...` applies only the named services' add/remove/restart
 from the full diff and never commits a global `[env]` change (that
 would restart every reloadable service); a later argument-less
@@ -427,7 +438,11 @@ read deadline is cleared for the streaming verb's lifetime; the
 write deadline is refreshed per drain so a wedged client is still
 bounded. `zpctl` detects `--follow` (or `-f`) and switches its
 client-side read loop to read body lines as they arrive rather
-than buffering until the terminator.
+than buffering until the terminator. The handler opens the log file
+before it writes the status line, so a file that is missing or not a
+regular file fails the request with a non-zero status (and so a
+non-zero `zpctl` exit) instead of a "0 ok" followed by an error in
+the body.
 
 Body lines are complete log lines: a writer caught mid-line is held
 until its newline arrives instead of being delivered as two frames.
