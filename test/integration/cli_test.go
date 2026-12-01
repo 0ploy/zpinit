@@ -69,7 +69,10 @@ restart = "never"
 		if res.exitCode != 0 {
 			t.Fatalf("exit %d stderr %q", res.exitCode, res.stderr)
 		}
-		for _, want := range []string{"mode: supervise", "services (2, in filename order)", "app", "worker", "10-touch.sh", "exit_code_from: worker"} {
+		for _, want := range []string{"mode: supervise", "services (2, in filename order)", "app", "worker", "10-touch.sh", "exit_code_from: worker",
+			// Two files at the default stop_timeout of 10s, each with
+			// the 5s reap grace on top.
+			"shutdown: up to 30s"} {
 			if !strings.Contains(res.stdout, want) {
 				t.Errorf("plan missing %q:\n%s", want, res.stdout)
 			}

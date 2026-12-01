@@ -97,6 +97,15 @@ func printPlan(w io.Writer, configDir string, cmdline []string) int {
 	for _, s := range cfg.Services {
 		printServicePlan(w, s)
 	}
+	if n := len(cfg.Services); n > 0 {
+		// The one number an operator has to carry over to the runtime:
+		// zpinit cannot see `docker stop -t` or
+		// terminationGracePeriodSeconds, so it cannot warn at boot when
+		// they are too short for the configured services.
+		fmt.Fprintf(w, "shutdown: up to %v if every service uses its full stop_timeout (%d service file(s), stopped one after another in reverse filename order)\n",
+			supervisor.ServicesStopBudget(cfg.Services), n)
+		fmt.Fprintln(w, "  the runtime's stop grace period must cover the time your services really need, or it kills zpinit mid-shutdown")
+	}
 	if cfg.Globals.ExitCodeFrom != "default" {
 		fmt.Fprintf(w, "exit_code_from: %s (container exits with this service's code when it ends on its own)\n",
 			cfg.Globals.ExitCodeFrom)
