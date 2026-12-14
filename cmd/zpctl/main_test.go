@@ -13,6 +13,8 @@ func TestIsLongRunningCmd(t *testing.T) {
 		{[]string{"restart", "--wait", "all"}, true},
 		// Waiting for services to stop: stop_timeout + grace per
 		// filename group.
+		{[]string{"stop", "api"}, true},
+		{[]string{"stop", "all"}, true},
 		{[]string{"restart", "api"}, true},
 		{[]string{"update"}, true},
 		{[]string{"update", "api"}, true},
@@ -20,8 +22,9 @@ func TestIsLongRunningCmd(t *testing.T) {
 		// Everything else answers at once and keeps the deadline, so a
 		// wedged daemon cannot hang a status poll.
 		{[]string{"start", "api"}, false},
-		{[]string{"stop", "api"}, false}, // answered once the stop is queued
-		{[]string{"shutdown"}, false},    // answered before teardown begins
+		{[]string{"stop", "--no-wait", "api"}, false}, // answered once the stop is queued
+		{[]string{"stop", "api", "--no-wait"}, false},
+		{[]string{"shutdown"}, false}, // answered before teardown begins
 		{[]string{"status"}, false},
 		{[]string{"status", "--wait"}, false},
 		{[]string{"reread"}, false},

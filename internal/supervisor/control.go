@@ -397,7 +397,7 @@ func (s *ControlServer) dispatchBudget(req *ctlproto.Request) time.Duration {
 		switch a {
 		case "--wait":
 			wait = true
-		case "--verbose", "--json":
+		case "--no-wait", "--verbose", "--json":
 			// flags, not targets
 		default:
 			args = append(args, a)
@@ -603,16 +603,31 @@ func extractFlag(args []string, name string) (bool, []string) {
 
 func (s *ControlServer) cmdStartStopRestart(ctx context.Context, args []string, action string) *ctlproto.Response {
 	// --wait blocks each target until it is RUNNING and its [ready]
-	// probe has passed (or it reaches a terminal/FATAL state). Only
-	// meaningful for actions that bring a service up; reject it on stop
-	// so the operator gets a clear error rather than a silent no-op.
+	// probe has passed (or it reaches a terminal/FATAL state). It is
+	// about readiness, so it only changes start and restart.
+	//
+	// stop waits by default, until the service has actually stopped:
+	// that is what supervisorctl and systemctl do, and what a caller
+	// that goes on to touch the service's files relies on. --no-wait
+	// answers as soon as the stop is queued. `stop --wait` is accepted
+	// as the explicit form of the default.
 	wait, args := extractFlag(args, "--wait")
+	noWait, args := extractFlag(args, "--no-wait")
 	if len(args) == 0 {
-		return errResp(fmt.Sprintf("usage: %s [--wait] NAME [NAME...] | %s all", action, action))
+		flag := "--wait"
+		if action == "stop" {
+			flag = "--no-wait"
+		}
+		return errResp(fmt.Sprintf("usage: %s [%s] NAME [NAME...] | %s all", action, flag, action))
 	}
-	if wait && action == "stop" {
-		return errResp("--wait is only valid for start and restart")
+	if noWait && action != "stop" {
+		return errResp("--no-wait is only valid for stop")
 	}
+	if noWait && wait {
+		return errResp("--wait and --no-wait cannot be combined")
+	}
+	// What the answer calls a finished action: "mysql: stopped".
+	done := map[string]string{"start": "started", "stop": "stopped", "restart": "restarted"}[action]
 	// Verbs that bring services up are refused once teardown has
 	// begun: a start landing during stopAll would spawn a child the
 	// teardown never revisits. stop stays allowed; it can only help.
@@ -626,6 +641,13 @@ func (s *ControlServer) cmdStartStopRestart(ctx context.Context, args []string, 
 	resp := okResp("ok")
 	resp.Body = make([]string, 0, len(targets))
 	var collected []error
+	// Targets whose stop is queued and still has to be waited for,
+	// with the body line that reports them.
+	type stopWait struct {
+		r    *Runner
+		line int
+	}
+	var stopping []stopWait
 
 	// Group consecutive same-filename targets and dispatch each group
 	// in parallel, mirroring stopAll's parallel-within-group / serial-
@@ -658,6 +680,13 @@ func (s *ControlServer) cmdStartStopRestart(ctx context.Context, args []string, 
 						bodies[k] = fmt.Sprintf("%s: stop failed: %v", name, err)
 						return
 					}
+					// Queued, not finished: say "stopped" only for a
+					// service that already is. Without --no-wait the
+					// line is replaced below, once it has stopped.
+					if st := r.State(); st != StateStopped && st != StateFatal {
+						bodies[k] = fmt.Sprintf("%s: stopping", name)
+						return
+					}
 				case "restart":
 					if err := r.RestartCtx(ctx); err != nil {
 						errs[k] = fmt.Errorf("%s: restart: %w", name, err)
@@ -671,16 +700,16 @@ func (s *ControlServer) cmdStartStopRestart(ctx context.Context, args []string, 
 				// readiness reports an operation failure (CodeFailed),
 				// so a provider's `ensure => running` doesn't converge
 				// on a service that isn't really up.
-				if wait {
+				if wait && action != "stop" {
 					if werr := s.orch.WaitUntilReady(ctx, r); werr != nil {
 						errs[k] = fmt.Errorf("%s: %s-wait: %w", name, action, werr)
-						bodies[k] = fmt.Sprintf("%s: %s but not ready: %v", name, action, werr)
+						bodies[k] = fmt.Sprintf("%s: %s but not ready: %v", name, done, werr)
 						return
 					}
-					bodies[k] = fmt.Sprintf("%s: %s, ready", name, action)
+					bodies[k] = fmt.Sprintf("%s: %s, ready", name, done)
 					return
 				}
-				bodies[k] = fmt.Sprintf("%s: %s", name, action)
+				bodies[k] = fmt.Sprintf("%s: %s", name, done)
 			}(k, r)
 		}
 		wg.Wait()
@@ -688,7 +717,38 @@ func (s *ControlServer) cmdStartStopRestart(ctx context.Context, args []string, 
 			resp.Body = append(resp.Body, bodies[k])
 			if errs[k] != nil {
 				collected = append(collected, errs[k])
+				continue
 			}
+			if action == "stop" && !noWait {
+				stopping = append(stopping, stopWait{r: group[k], line: len(resp.Body) - 1})
+			}
+		}
+	}
+
+	// stop waits until every target has stopped. All of them were
+	// signaled above before the first wait starts, so `stop all` takes
+	// as long as the slowest service, not the sum of them, and the
+	// signals go out exactly as they did when stop did not wait.
+	if len(stopping) > 0 {
+		waitErrs := make([]error, len(stopping))
+		var wg sync.WaitGroup
+		for i, w := range stopping {
+			wg.Add(1)
+			go func(i int, w stopWait) {
+				defer recoverLog(s.log, "control stop wait")
+				defer wg.Done()
+				waitErrs[i] = w.r.WaitStopped(ctx)
+			}(i, w)
+		}
+		wg.Wait()
+		for i, w := range stopping {
+			name := w.r.DisplayName()
+			if err := waitErrs[i]; err != nil {
+				collected = append(collected, fmt.Errorf("%s: stop: %w", name, err))
+				resp.Body[w.line] = fmt.Sprintf("%s: stop failed: %v", name, err)
+				continue
+			}
+			resp.Body[w.line] = fmt.Sprintf("%s: %s", name, done)
 		}
 	}
 

@@ -295,7 +295,7 @@ stop_timeout = "1s"
 	})
 
 	t.Run("stop start", func(t *testing.T) {
-		if out, code := zpctl("stop", "beta"); code != 0 {
+		if out, code := zpctl("stop", "beta"); code != 0 || !strings.Contains(out, "beta: stopped") {
 			t.Fatalf("stop exit %d:\n%s", code, out)
 		}
 		if _, ok := waitForStateRow(zpctl, "beta", "STOPPED", 3*time.Second); !ok {
@@ -385,4 +385,124 @@ stdout = %q
 			t.Errorf("zpctl %s should name the missing file:\n%s", strings.Join(args, " "), out)
 		}
 	}
+}
+
+// `zpctl stop` answers when the service has stopped, the way
+// supervisorctl and systemctl do: the caller may go on to touch the
+// service's files the moment it returns. Each service here marks the
+// point where its trap is installed, because RUNNING only means
+// spawned and a TERM before the trap would end the shell at once.
+func TestZpctlStopWaits(t *testing.T) {
+	cfg := t.TempDir()
+	socket := filepath.Join(t.TempDir(), "zpinit.sock")
+	marks := t.TempDir()
+	slowMark := filepath.Join(marks, "slow")
+	stubbornMark := filepath.Join(marks, "stubborn")
+	writeFile(t, filepath.Join(cfg, "zpinit.toml"), fmt.Sprintf("control_socket = %q\n", socket))
+	// slow needs a second to shut down after TERM.
+	writeFile(t, filepath.Join(cfg, "services", "10_slow.toml"), fmt.Sprintf(`
+command = ["/bin/sh", "-c", "trap 'sleep 1; exit 0' TERM; touch %s; while :; do sleep 0.05; done"]
+restart = "always"
+stop_timeout = "10s"
+`, slowMark))
+	// stubborn ignores TERM and only ends with the KILL at stop_timeout.
+	writeFile(t, filepath.Join(cfg, "services", "20_stubborn.toml"), fmt.Sprintf(`
+command = ["/bin/sh", "-c", "trap '' TERM; touch %s; while :; do sleep 0.05; done"]
+restart = "always"
+stop_timeout = "1s"
+`, stubbornMark))
+
+	zp, stderr := startZpinit(t, cfg, socket)
+	defer stopZpinit(t, zp)
+	zpctl := zpctlRunner(t, socket)
+	for _, mark := range []string{slowMark, stubbornMark} {
+		if _, ok := waitForFile(mark, 3*time.Second); !ok {
+			t.Fatalf("%s never created\nstderr:\n%s", mark, stderr.String())
+		}
+	}
+
+	// One status call right after stop, no polling: the service has to
+	// be STOPPED by the time stop returns.
+	stoppedNow := func(name string) {
+		t.Helper()
+		st, _ := zpctl("status")
+		if got := stateOfRow(st, name); got != "STOPPED" {
+			t.Errorf("%s is %s right after stop returned, want STOPPED:\n%s", name, got, st)
+		}
+	}
+
+	t.Run("waits for a slow shutdown", func(t *testing.T) {
+		begin := time.Now()
+		out, code := zpctl("stop", "slow")
+		if code != 0 || !strings.Contains(out, "slow: stopped") {
+			t.Fatalf("stop exit %d:\n%s", code, out)
+		}
+		if took := time.Since(begin); took < 900*time.Millisecond {
+			t.Errorf("stop returned after %v, before the service's 1s shutdown was over", took)
+		}
+		stoppedNow("slow")
+	})
+
+	t.Run("waits for the kill at stop_timeout", func(t *testing.T) {
+		begin := time.Now()
+		out, code := zpctl("stop", "stubborn")
+		if code != 0 || !strings.Contains(out, "stubborn: stopped") {
+			t.Fatalf("stop exit %d:\n%s", code, out)
+		}
+		if took := time.Since(begin); took < 900*time.Millisecond {
+			t.Errorf("stop returned after %v, before stop_timeout (1s) ran out", took)
+		}
+		stoppedNow("stubborn")
+	})
+
+	t.Run("no-wait answers at once", func(t *testing.T) {
+		if err := os.Remove(slowMark); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := zpctl("start", "slow"); code != 0 || !strings.Contains(out, "slow: started") {
+			t.Fatalf("start exit %d:\n%s", code, out)
+		}
+		if _, ok := waitForFile(slowMark, 3*time.Second); !ok {
+			t.Fatalf("slow did not come back up\nstderr:\n%s", stderr.String())
+		}
+		begin := time.Now()
+		out, code := zpctl("stop", "--no-wait", "slow")
+		if code != 0 || !strings.Contains(out, "slow: stopping") {
+			t.Fatalf("stop --no-wait exit %d:\n%s", code, out)
+		}
+		if took := time.Since(begin); took > 800*time.Millisecond {
+			t.Errorf("stop --no-wait took %v, it should not wait for the 1s shutdown", took)
+		}
+		if _, ok := waitForStateRow(zpctl, "slow", "STOPPED", 5*time.Second); !ok {
+			t.Fatalf("slow never STOPPED after stop --no-wait")
+		}
+	})
+
+	t.Run("stop all waits for every service", func(t *testing.T) {
+		for _, mark := range []string{slowMark, stubbornMark} {
+			if err := os.Remove(mark); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if out, code := zpctl("start", "all"); code != 0 {
+			t.Fatalf("start all exit %d:\n%s", code, out)
+		}
+		for _, mark := range []string{slowMark, stubbornMark} {
+			if _, ok := waitForFile(mark, 3*time.Second); !ok {
+				t.Fatalf("%s never created\nstderr:\n%s", mark, stderr.String())
+			}
+		}
+		begin := time.Now()
+		out, code := zpctl("stop", "all")
+		if code != 0 || !strings.Contains(out, "slow: stopped") || !strings.Contains(out, "stubborn: stopped") {
+			t.Fatalf("stop all exit %d:\n%s", code, out)
+		}
+		// Both were signaled before the first wait: the slower one
+		// sets the time, not the two added up.
+		if took := time.Since(begin); took > 1800*time.Millisecond {
+			t.Errorf("stop all took %v, want about 1s (services stop side by side)", took)
+		}
+		stoppedNow("slow")
+		stoppedNow("stubborn")
+	})
 }

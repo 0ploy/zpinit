@@ -236,6 +236,7 @@ and `ZPINIT_MEMORY_BYTES` into every child.
 ```sh
 zpctl status [--verbose] [--json]   # states, per replica
 zpctl start|stop|restart NAME | all # --wait blocks until ready
+                                    # stop returns once stopped (--no-wait: at once)
                                     # none of these ever end the container
 zpctl reload NAME                   # in-place: reload_signal/_command, else stop+start
 zpctl cat NAME...                   # service's source TOML file, as on disk

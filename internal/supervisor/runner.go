@@ -424,14 +424,28 @@ func (r *Runner) RestartCtx(ctx context.Context) error {
 	if err := r.StopCtx(ctx); err != nil {
 		return fmt.Errorf("stop: %w", err)
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, r.Cfg().StopTimeout.Std()+reapGrace)
-	state, werr := r.WaitTerminal(waitCtx)
-	cancel()
-	if werr != nil {
-		return fmt.Errorf("did not stop within timeout (state=%s): %w", state, werr)
+	if err := r.WaitStopped(ctx); err != nil {
+		return err
 	}
 	if err := r.StartCtx(ctx); err != nil {
 		return fmt.Errorf("start: %w", err)
+	}
+	return nil
+}
+
+// WaitStopped blocks until the runner has reached a terminal state
+// after a Stop, for at most the service's stop_timeout + reapGrace
+// (derived from ctx). The stop itself escalates to SIGKILL at
+// stop_timeout, so the bound is only reached by a child the kernel
+// cannot end yet (uninterruptible sleep) or one a concurrent start
+// brought back up. Shared by `zpctl stop` and RestartCtx so both report
+// a stop that did not finish the same way.
+func (r *Runner) WaitStopped(ctx context.Context) error {
+	waitCtx, cancel := context.WithTimeout(ctx, r.Cfg().StopTimeout.Std()+reapGrace)
+	defer cancel()
+	state, err := r.WaitTerminal(waitCtx)
+	if err != nil {
+		return fmt.Errorf("did not stop within timeout (state=%s): %w", state, err)
 	}
 	return nil
 }

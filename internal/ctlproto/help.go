@@ -54,7 +54,7 @@ func HelpCommands() []HelpSection {
 	return []HelpSection{
 		{Title: "Services", Entries: []HelpEntry{
 			{Name: "start NAME[/N]...", Text: "Start services. --wait blocks until ready."},
-			{Name: "stop NAME[/N]...", Text: "Stop services. The container stays up."},
+			{Name: "stop NAME[/N]...", Text: "Stop services and wait. --no-wait returns at once."},
 			{Name: "restart NAME[/N]...", Text: "Stop, then start. --wait blocks until ready."},
 			{Name: "reload NAME[/N]...", Text: "Run reload_signal or reload_command, else restart."},
 			{Name: "signal NAME[/N] SIGNAL", Text: "Send a signal to the process group, e.g. HUP."},

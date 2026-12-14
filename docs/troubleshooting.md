@@ -239,7 +239,8 @@ supervisor: `nginx -g 'daemon off;'`, `php-fpm -F`, `redis-server
 
 **Symptom.** The service stays in STOPPING; the log shows
 `stop_timeout exceeded; escalating to SIGKILL` and then
-`service did not terminate even after SIGKILL escalation`.
+`service did not terminate even after SIGKILL escalation`. `zpctl stop`
+exits 1 with `did not stop within timeout (state=stopping)`.
 
 **Why.** A process in uninterruptible kernel sleep (D state) cannot
 receive SIGKILL until its syscall returns — typically a wedged NFS or

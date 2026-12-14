@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **`zpctl stop` now returns once the service has stopped.** Before, it
+  returned as soon as the stop was queued, while the process was still
+  shutting down. A script that went on to work on the service's files
+  (a database restore replacing the data directory) then ran next to a
+  live process, and scripts written for `supervisorctl stop`, which has
+  always waited, behaved differently under zpinit. The wait ends at the
+  latest when `stop_timeout` runs out and the process is killed; a
+  process that survives even that makes `zpctl stop` exit 1.
+  `stop all` signals every service first and returns when the slowest
+  one is down. `zpctl stop --no-wait` keeps the old behavior. `zpctl`
+  and zpinit both have to be this version: with an older zpinit as
+  PID 1, stop still returns at once.
+- **`zpctl start`, `stop` and `restart` answer `NAME: started`,
+  `NAME: stopped` and `NAME: restarted`.** Before, the lines read
+  `NAME: start`, `NAME: stop` and `NAME: restart`, so a script that
+  looked for supervisorctl's `NAME: stopped` or `NAME: started` took a
+  successful call for a failed one. `stop --no-wait` answers
+  `NAME: stopping` for a service that is still shutting down. Exit
+  codes are unchanged.
+
 ## v0.12.0
 
 ### Added
