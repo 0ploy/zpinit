@@ -96,7 +96,7 @@ type verbSpec struct {
 // verb only to list them is not worth it.
 var verbSpecs = map[string]verbSpec{
 	"start":      {flags: []string{"--wait"}, args: argTargets},
-	"stop":       {args: argTargets},
+	"stop":       {flags: []string{"--no-wait"}, args: argTargets},
 	"restart":    {flags: []string{"--wait"}, args: argTargets},
 	"reload":     {args: argTargets},
 	"signal":     {args: argSignal},

@@ -593,8 +593,8 @@ emits one compact JSON object per body line (NDJSON), never
 pretty-printed multi-line JSON, because every body line is run through
 `sanitizeLine`. `resolve` returns a single JSON line the same way.
 
-`restart`, `update` and `reload` are non-streaming but wait for the
-affected services to stop, up to one `stop_timeout` plus grace per
+`stop`, `restart`, `update` and `reload` are non-streaming but wait for
+the affected services to stop, up to one `stop_timeout` plus grace per
 filename group, and `start --wait` / `restart --wait` run for a
 service's `boot_timeout` plus its `[ready].timeout` on top. The
 handler's dispatch budget covers that, and the client skips its fixed
@@ -605,8 +605,11 @@ the operation completed. `upgrade` is in the same group: its answer
 comes from whichever zpinit is in charge once the switch is over, and
 if none is, the connection closes with it. Every other verb keeps the
 30s deadline;
-that includes `stop` and `shutdown`, which are answered as soon as the
-request is queued and do not wait for the service to end.
+that includes `stop --no-wait` and `shutdown`, which are answered as
+soon as the request is queued and do not wait for the service to end.
+`stop` signals all of its targets before it waits for any of them, so
+`stop all` takes as long as the slowest service; a target still alive
+after its `stop_timeout` plus grace makes the answer code `1`.
 `update NAME...` applies only the named services' add/remove/restart
 from the full diff and never commits a global `[env]` change (that
 would restart every reloadable service); a later argument-less

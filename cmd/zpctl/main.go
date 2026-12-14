@@ -202,17 +202,24 @@ func isStreamingCmd(args []string) bool {
 
 // isLongRunningCmd reports whether the daemon may legitimately take
 // longer than the 30s default client deadline to answer. It lists the
-// verbs whose handler waits for services to stop: restart / update /
-// reload run for up to stop_timeout plus grace per filename group
-// (reload_command adds its own timeout), and `start --wait` /
+// verbs whose handler waits for services to stop: stop / restart /
+// update / reload run for up to stop_timeout plus grace per filename
+// group (reload_command adds its own timeout), and `start --wait` /
 // `restart --wait` for boot_timeout plus the probe timeout on top.
 // With a fixed deadline, `zpctl restart` on a service that needs 30s
 // to stop reported "daemon unreachable" (exit 2) while the daemon went
-// on to finish the restart. `stop` and `shutdown` are not in the list:
-// the daemon answers both as soon as the request is queued.
+// on to finish the restart. `stop --no-wait` and `shutdown` are not in
+// the list: the daemon answers both as soon as the request is queued.
 func isLongRunningCmd(args []string) bool {
 	switch args[0] {
 	case "restart", "update", "reload":
+		return true
+	case "stop":
+		for _, a := range args[1:] {
+			if a == "--no-wait" {
+				return false
+			}
+		}
 		return true
 	case "upgrade":
 		// The daemon checks the new binary, comes to rest and replaces

@@ -363,7 +363,7 @@ match supervisorctl exactly.
 ```sh
 zpctl status [--verbose] [--json] [NAME[/N]...] # states; --verbose adds rss/cpu/fds/spawns; --json = NDJSON
 zpctl start [--wait] NAME[/N] | all  # --wait blocks until RUNNING and [ready] passed
-zpctl stop NAME[/N] | all     # container stays up, even with 'all'
+zpctl stop [--no-wait] NAME[/N] | all  # returns once stopped; container stays up, even with 'all'
 zpctl restart [--wait] NAME[/N] | all
 zpctl reload NAME[/N] | all   # in-place: reload_signal/_command or stop+start
 zpctl signal NAME[/N] HUP     # arbitrary signal (lower-level than reload)
@@ -444,6 +444,16 @@ actually up: `RUNNING` with its `[ready]` probe passed, bounded by
 `boot_timeout` and the probe's `timeout`. A service that crash-loops to
 `FATAL` or never passes readiness returns a non-zero exit, so a deploy
 or provisioning step doesn't mistake "spawned" for "converged".
+
+`zpctl stop` returns once the service has stopped, like `supervisorctl
+stop` and `systemctl stop`: it sends `stop_signal`, and a process still
+alive after `stop_timeout` gets SIGKILL, so the wait is bounded and
+whatever comes next (a restore that replaces the service's files) finds
+the service down. `stop all` signals every service first and returns
+when the slowest one is down. `stop --no-wait` returns as soon as the
+stop is queued. The answers read `NAME: started`, `NAME: stopped`
+(`NAME: stopping` with `--no-wait`) and `NAME: restarted`; a script
+should still decide by the exit status, not the text.
 
 `zpctl resolve NAME` prints the source file for a service even when it
 is parked with the `.disabled` convention (the running config only
