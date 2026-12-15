@@ -107,7 +107,7 @@ func run(argv []string) int {
 	// as supervisorctl has it. Anything else that runs zpctl without
 	// a command (a script, a pipe) made a mistake and gets the help
 	// as a usage error on stderr.
-	if canPrompt(os.Stdin, os.Stdout) {
+	if canPrompt(os.Stdin, os.Stdout, os.Getenv) {
 		return c.runPrompt(os.Stdin, os.Stdout)
 	}
 	printHelp(os.Stderr, stderrColor)

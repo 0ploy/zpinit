@@ -419,8 +419,10 @@ zpctl> tail -f mysql
 - `--socket` and `--color` are given once, to `zpctl` itself.
 
 Without a terminal on both stdin and stdout (a script, a pipe,
-`docker exec` without `-it`) a bare `zpctl` prints the help and exits
-1, as before.
+`docker exec` without `-t`), or with `TERM=dumb`, a bare `zpctl`
+prints the help and exits 1, as before. A terminal is all zpctl can
+see: `docker exec -t` without `-i` has one, so there a bare `zpctl`
+waits at a prompt nobody can type into.
 
 ### Colour
 

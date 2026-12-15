@@ -148,6 +148,9 @@ func TestCommandHelpLines(t *testing.T) {
 		}
 		for _, e := range s.Entries {
 			cmd, _, _ := strings.Cut(e.Name, " ")
+			if commandHelpLines(cmd) == nil {
+				t.Errorf("%s: no help", cmd)
+			}
 			for _, line := range commandHelpLines(cmd) {
 				if len(line) > ctlproto.HelpWidth {
 					t.Errorf("%s: line is %d columns, limit %d: %q", cmd, len(line), ctlproto.HelpWidth, line)

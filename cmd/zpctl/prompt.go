@@ -41,9 +41,11 @@ type lineReader interface {
 	readLine() (string, error)
 }
 
-// canPrompt reports whether somebody can type at in and read out.
-func canPrompt(in, out *os.File) bool {
-	return term.IsTerminal(int(in.Fd())) && term.IsTerminal(int(out.Fd()))
+// canPrompt reports whether somebody can type at in and read out, on
+// a terminal that takes the line editor's escape sequences (TERM=dumb,
+// as in an Emacs shell buffer, does not).
+func canPrompt(in, out *os.File, getenv func(string) string) bool {
+	return term.IsTerminal(int(in.Fd())) && term.IsTerminal(int(out.Fd())) && getenv("TERM") != "dumb"
 }
 
 // runPrompt is the prompt on a real terminal. It returns zpctl's exit
@@ -61,7 +63,7 @@ func (c *client) runPrompt(in, out *os.File) int {
 	// see termLines.) A signal that does end zpctl must not leave the
 	// user's shell with a raw terminal.
 	sigc := make(chan os.Signal, 2)
-	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 	defer signal.Stop(sigc)
 	go func() {
 		for sig := range sigc {
@@ -126,12 +128,23 @@ func (c *client) prompt(lines lineReader) int {
 		if len(args) == 0 {
 			continue
 		}
-		if args[0] == "exit" || args[0] == "quit" {
+		switch args[0] {
+		case "exit", "quit":
 			return 0
+		case "-h", "--help", "?":
+			// What one types when lost. As a command these would go
+			// to zpinit and come back as "unknown command".
+			args = []string{"help"}
 		}
-		if c.command(args) == codeInterrupted {
+		code := c.command(args)
+		switch {
+		case code == codeInterrupted:
 			// The terminal echoed "^C" and left the cursor behind it.
 			fmt.Fprintln(c.stdout)
+		case args[0] == "help" && code == 0:
+			// The help is the command line's; this is the one thing
+			// it cannot know.
+			fmt.Fprintln(c.stdout, "\nLeave the prompt with exit, quit or Ctrl-D.")
 		}
 	}
 }
@@ -199,7 +212,9 @@ func (l *termLines) readLine() (string, error) {
 	}
 
 	line, err := l.t.ReadLine()
-	if err == nil {
+	// ErrPasteIndicator comes with the line, for a terminal that was
+	// left in bracketed paste mode and marks a pasted line as such.
+	if err == nil || errors.Is(err, term.ErrPasteIndicator) {
 		return line, nil
 	}
 	// x/term answers both Ctrl-C and Ctrl-D with io.EOF. A shell user
@@ -210,7 +225,9 @@ func (l *termLines) readLine() (string, error) {
 	if l.keys.seen {
 		l.keys.seen = false
 		l.t = nil
-		fmt.Fprint(l.out, "^C\r\n")
+		// A dropped line that wrapped may reach below the cursor:
+		// erase from the new line to the end of the screen.
+		fmt.Fprint(l.out, "^C\r\n\x1b[J")
 		return "", errInterrupted
 	}
 	if errors.Is(err, io.EOF) {
@@ -242,8 +259,11 @@ func (l *termLines) onKey(line string, pos int, key rune) (string, int, bool) {
 	return newLine, newPos, newLine != line
 }
 
-// ctrlCWatch passes a terminal's input through and notes when a
-// Ctrl-C went by.
+// ctrlCWatch passes a terminal's input through and notes whether the
+// last read held a Ctrl-C. Only the last one: x/term does not turn
+// every Ctrl-C into its io.EOF (behind an Esc it is swallowed as part
+// of an escape sequence), and one that was left noted would make the
+// next Ctrl-D look like Ctrl-C.
 type ctrlCWatch struct {
 	r    io.Reader
 	seen bool
@@ -251,9 +271,7 @@ type ctrlCWatch struct {
 
 func (w *ctrlCWatch) Read(p []byte) (int, error) {
 	n, err := w.r.Read(p)
-	if bytes.IndexByte(p[:n], 0x03) >= 0 {
-		w.seen = true
-	}
+	w.seen = bytes.IndexByte(p[:n], 0x03) >= 0
 	return n, err
 }
 

@@ -70,8 +70,8 @@ socket with a line-based plaintext format. Operators debug with `nc` or
 on a terminal opens a prompt because operators coming from
 `supervisorctl` expect one. It runs each line exactly as
 `zpctl COMMAND` would, over a connection of its own, so the protocol
-and zpinit know nothing about it and there is no prompt-only behavior
-to keep in step. zpctl starts in milliseconds, so unlike supervisorctl
+and zpinit know nothing about it and, `exit` aside, there is no
+prompt-only behavior to keep in step. zpctl starts in milliseconds, so unlike supervisorctl
 the prompt saves no startup time; what it has to offer is Tab
 completion and history, and a prompt without them would be worse than
 the shell around it. That is why the line editor comes from

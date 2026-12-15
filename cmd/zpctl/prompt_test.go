@@ -187,6 +187,15 @@ func TestTermLines(t *testing.T) {
 		{"Up brings back the previous command",
 			[]string{"stop web\r", up, "\r"},
 			[]result{{"stop web", nil}, {"stop web", nil}}},
+		// x/term swallows a Ctrl-C behind Esc as part of an escape
+		// sequence, up to the next letter. It must not be remembered.
+		{"a swallowed Ctrl-C does not turn Ctrl-D into Ctrl-C",
+			[]string{"\x1b", "\x03", "a", "\r", "\x04"},
+			[]result{{"", nil}, {"", io.EOF}}},
+		// A terminal left in bracketed paste mode by another program.
+		{"a line pasted in bracketed paste mode",
+			[]string{"\x1b[200~status\r\x1b[201~", "stop web\r"},
+			[]result{{"status", nil}, {"stop web", nil}}},
 		{"history survives Ctrl-C",
 			[]string{"stop web\r", "\x03", up, "\r"},
 			[]result{{"stop web", nil}, {"", errInterrupted}, {"stop web", nil}}},
@@ -224,7 +233,7 @@ func TestTermLinesOutput(t *testing.T) {
 	// line; a raw terminal needs the carriage return spelled out.
 	lines, out, _ = testTermLines("sto", "\x03", "\x04")
 	_, _ = lines.readLine()
-	if !strings.HasSuffix(out.String(), "sto^C\r\n") {
+	if !strings.HasSuffix(out.String(), "sto^C\r\n\x1b[J") {
 		t.Errorf("after Ctrl-C: %q", out.String())
 	}
 	_, _ = lines.readLine()
@@ -321,7 +330,9 @@ func TestPrompt(t *testing.T) {
 		"  start   web  ", // extra spaces
 		"start worker:*",  // supervisord spelling, translated as on the command line
 		"stop --help",     // answered locally
-		"quit",            //
+		"--help",          // not a command: the help
+		"?",
+		"quit", //
 		"start never-reached",
 	}}
 	if code := c.prompt(lines); code != 0 {
@@ -351,6 +362,13 @@ func TestPrompt(t *testing.T) {
 		if !strings.Contains(out.String(), w) {
 			t.Errorf("output lacks %q:\n%s", w, out.String())
 		}
+	}
+	// --help and ? each print the help, followed by how to leave.
+	if n := strings.Count(out.String(), "Usage: zpctl [OPTIONS]"); n != 2 {
+		t.Errorf("the help was printed %d times, want 2", n)
+	}
+	if n := strings.Count(out.String(), "\nLeave the prompt with exit, quit or Ctrl-D.\n"); n != 2 {
+		t.Errorf("the hint on leaving was printed %d times, want 2", n)
 	}
 }
 
@@ -440,4 +458,13 @@ func TestCommandInterrupted(t *testing.T) {
 	// Between two commands an interrupt has nothing to end.
 	c := &client{colorMode: "never", stdout: io.Discard}
 	c.interrupt()
+
+	// An interrupt that arrives while the connection is still being
+	// made closes it as soon as it is there.
+	here, there := net.Pipe()
+	defer there.Close()
+	c.setConn(here)
+	if _, err := here.Write([]byte("x")); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("write on a connection that came after the interrupt = %v, want it closed", err)
+	}
 }
