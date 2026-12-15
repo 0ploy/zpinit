@@ -66,6 +66,20 @@ data path.
 socket with a line-based plaintext format. Operators debug with `nc` or
 `socat`. JSON would have been "nicer" but worse to debug live.
 
+**The zpctl prompt is a loop, not a second interface.** A bare `zpctl`
+on a terminal opens a prompt because operators coming from
+`supervisorctl` expect one. It runs each line exactly as
+`zpctl COMMAND` would, over a connection of its own, so the protocol
+and zpinit know nothing about it and there is no prompt-only behavior
+to keep in step. zpctl starts in milliseconds, so unlike supervisorctl
+the prompt saves no startup time; what it has to offer is Tab
+completion and history, and a prompt without them would be worse than
+the shell around it. That is why the line editor comes from
+`golang.org/x/term`, the second dependency after the TOML parser: a
+hand-written one would mean owning escape sequences, UTF-8 and line
+wrapping for about 36 KB saved. Only zpctl imports it. zpinit, the
+binary that runs as PID 1, does not.
+
 ## Philosophy
 
 **Replace three tools with one mental model.** When every image uses
@@ -102,4 +116,5 @@ pushed back:
 - Env interpolation in configs.
 - Web UI / XML-RPC / metrics endpoint.
 - Windows / FreeBSD support.
-- Interactive `zpctl fg`.
+- Interactive `zpctl fg` (attaching to a service's terminal). The
+  zpctl prompt is not that: it only runs the existing commands.

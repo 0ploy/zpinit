@@ -245,6 +245,7 @@ zpctl reread                        # dry-run config diff
 zpctl update [NAME...]              # apply config changes (same as SIGHUP)
 zpctl ready                         # exit 0 iff all services running and ready
 zpctl shutdown                      # exit PID 1; ends the container
+zpctl                               # on a terminal: prompt (Tab, history); exit to leave
 ```
 
 `NAME/N` targets replica N. Editing files under `services/` then

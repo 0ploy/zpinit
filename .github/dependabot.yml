@@ -24,9 +24,9 @@ updates:
     commit-message:
       prefix: "ci"
 
-  # go.mod: BurntSushi/toml (the only approved dependency) and the go
-  # directive. Anything new in go.mod still needs explicit approval;
-  # Dependabot only bumps what is already there.
+  # go.mod: the approved dependencies (BurntSushi/toml, x/term with
+  # x/sys) and the go directive. Anything new in go.mod still needs
+  # explicit approval; Dependabot only bumps what is already there.
   - package-ecosystem: gomod
     directory: /
     schedule:

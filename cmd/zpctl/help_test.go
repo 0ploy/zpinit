@@ -10,7 +10,7 @@ import (
 
 func TestHelpLines(t *testing.T) {
 	lines := helpLines()
-	if lines[0] != "Usage: zpctl [OPTIONS] COMMAND [ARGS...]" {
+	if lines[0] != "Usage: zpctl [OPTIONS] [COMMAND [ARGS...]]" {
 		t.Errorf("first line = %q, want the usage line", lines[0])
 	}
 	text := strings.Join(lines, "\n")
@@ -55,7 +55,7 @@ func TestHelpLines(t *testing.T) {
 
 func TestColorizeHelpLine(t *testing.T) {
 	cases := []struct{ line, want string }{
-		{"Usage: zpctl [OPTIONS] COMMAND [ARGS...]", ansiBold + "Usage:" + ansiReset + " zpctl [OPTIONS] COMMAND [ARGS...]"},
+		{"Usage: zpctl [OPTIONS] [COMMAND [ARGS...]]", ansiBold + "Usage:" + ansiReset + " zpctl [OPTIONS] [COMMAND [ARGS...]]"},
 		{"Services:", ansiBold + "Services:" + ansiReset},
 		{"Exit codes: 0 ok, 1 failed", ansiBold + "Exit codes:" + ansiReset + " 0 ok, 1 failed"},
 		{"Targets: NAME is a service", ansiBold + "Targets:" + ansiReset + " NAME is a service"},
@@ -64,7 +64,7 @@ func TestColorizeHelpLine(t *testing.T) {
 		// Continuation lines of a note are indented, even when they
 		// contain a colon.
 		{"  service. supervisord's NAME:* and NAME:NAME_N work too.", "  service. supervisord's NAME:* and NAME:NAME_N work too."},
-		{"Control the services of a running zpinit.", "Control the services of a running zpinit."},
+		{"Control a running zpinit. Without COMMAND: a prompt.", "Control a running zpinit. Without COMMAND: a prompt."},
 		{"NAME:* is not a label", "NAME:* is not a label"},
 		{"", ""},
 	}

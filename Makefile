@@ -6,9 +6,9 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS ?= -s -w -X main.version=$(VERSION)
 
 # Pinned tool versions. Both run via `go run pkg@version`, which uses
-# the module cache only and never touches go.mod (the only approved
-# dependency stays BurntSushi/toml). Bump deliberately; staticcheck
-# must support the Go version in go.mod.
+# the module cache only and never touches go.mod (which stays at the
+# approved dependencies, see docs/development.md). Bump deliberately;
+# staticcheck must support the Go version in go.mod.
 STATICCHECK_VERSION ?= v0.8.2
 GOVULNCHECK_VERSION ?= v1.9.0
 

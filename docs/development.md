@@ -33,8 +33,10 @@ make check            # everything CI gates on: lint vuln test-race integration-
 ```
 
 Tests use the standard library only. No testify, gomock, or similar.
-The only approved external dependency is `github.com/BurntSushi/toml`;
-anything else needs explicit approval before `go get`. `staticcheck`
+The approved external dependencies are `github.com/BurntSushi/toml`
+and, for the line editor of zpctl's prompt only, `golang.org/x/term`
+(which brings `golang.org/x/sys`); zpinit itself does not import it.
+Anything else needs explicit approval before `go get`. `staticcheck`
 and `govulncheck` run through `go run pkg@version` (versions pinned in
 the Makefile), which uses the module cache and never touches `go.mod`.
 

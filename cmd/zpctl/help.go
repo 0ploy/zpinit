@@ -38,9 +38,9 @@ func helpLines() []string {
 	notes[0].Text += " supervisord's NAME:* and NAME:NAME_N work too."
 
 	lines := []string{
-		"Usage: zpctl [OPTIONS] COMMAND [ARGS...]",
+		"Usage: zpctl [OPTIONS] [COMMAND [ARGS...]]",
 		"",
-		"Control the services of a running zpinit. Verbs follow supervisorctl.",
+		"Control a running zpinit. Verbs follow supervisorctl. Without COMMAND: a prompt.",
 		"",
 	}
 	lines = append(lines, ctlproto.FormatHelp(sections)...)
