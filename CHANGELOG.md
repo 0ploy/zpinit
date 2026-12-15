@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Added
+
+- **`zpctl` without a command opens a prompt**, as `supervisorctl`
+  does: it shows the status and then runs one command per line. Tab
+  completes commands, options and service names, the arrow keys bring
+  back earlier commands. Ctrl-C ends the running command (`tail -f`, a
+  `stop` that waits) or drops the line being typed; `exit`, `quit` or
+  Ctrl-D leave. This only happens on a terminal: in a script, a pipe or
+  `docker exec` without `-t`, a bare `zpctl` still prints the help and
+  exits 1. With a terminal that nobody types into (`docker exec -t`
+  without `-i`) a bare `zpctl` now waits at the prompt, where it used
+  to exit. The prompt needs nothing new from zpinit, so it works
+  against an older one.
+
 ### Fixed
 
 - **`zpctl COMMAND --help` prints the help for that command.** Before,

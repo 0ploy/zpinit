@@ -9,7 +9,7 @@ dev compiles via build tags but doesn't exercise PID-1 paths.
 | Package                | Role                                                                                           |
 | ---------------------- | ---------------------------------------------------------------------------------------------- |
 | `cmd/zpinit`           | Supervisor binary. Mode detection, signal loop, dispatch.                                      |
-| `cmd/zpctl`            | Thin control client.                                                                           |
+| `cmd/zpctl`            | Thin control client; without a command on a terminal, a prompt that runs the same commands.    |
 | `internal/config`      | TOML loading, defaults, validation, `--check-config`.                                          |
 | `internal/entrypoint`  | `entrypoint.d/` runner, env-file propagation.                                                  |
 | `internal/reaper`      | Centralized `wait4(-1, WNOHANG)` loop with PID dispatch.                                       |

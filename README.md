@@ -378,6 +378,7 @@ zpctl shutdown                # stop every service and exit PID 1 (ends the cont
 zpctl upgrade [PATH]          # switch zpinit to the binary now on disk; services keep running
 zpctl completion bash         # print the Tab completion script for bash
 zpctl help                    # all commands; zpctl COMMAND --help for one
+zpctl                         # on a terminal: a prompt, see below
 ```
 
 `NAME` selects a service (all its replicas if `replicas > 1`); `NAME/N`
@@ -391,6 +392,39 @@ The socket is resolved from `--socket PATH`, else the `ZPINIT_SOCKET`
 environment variable, else `/run/zpinit.sock`. Set `ZPINIT_SOCKET` once
 (e.g. for a config-management tool that shells out to `zpctl`
 repeatedly) instead of passing `--socket` on every call.
+
+### Prompt
+
+`zpctl` without a command, on a terminal, opens a prompt, as
+`supervisorctl` does. It shows the status and then runs one command
+per line, each exactly as `zpctl COMMAND` would:
+
+```
+$ zpctl
+web                              RUNNING   pid 14, uptime 0:12:03
+mysql                            RUNNING   pid 22, uptime 0:12:03
+zpctl> restart web
+web: restarted
+zpctl> tail -f mysql
+```
+
+- Tab completes commands, options and service names, the arrow keys
+  go through the commands typed in this session.
+- Ctrl-C ends the running command (`tail -f`, or a `stop` that waits)
+  and drops a half-typed line. It does not leave the prompt, and a
+  stop that zpinit already has keeps going.
+- `exit`, `quit` or Ctrl-D leave. The exit code is 0, whatever the
+  commands returned: a script that needs exit codes runs
+  `zpctl COMMAND`.
+- `--socket` and `--color` are given once, to `zpctl` itself.
+
+Without a terminal on both stdin and stdout (a script, a pipe,
+`docker exec` without `-t`), or with `TERM=dumb`, a bare `zpctl`
+prints the help and exits 1, as before. A terminal is all zpctl can
+see: `docker exec -t` without `-i` has one, so there a bare `zpctl`
+waits at a prompt nobody can type into.
+
+### Colour
 
 On a terminal, `zpctl` colours its output:
 

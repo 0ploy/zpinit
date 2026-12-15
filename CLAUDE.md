@@ -106,7 +106,9 @@ support, no interactive `zpctl fg`.
   for anything a release note would mention. Stale docs are worse than
   missing ones; the release workflow ships whatever is on disk.
 - Tests use the standard library only. No testify, gomock, or similar.
-- Only approved external dependency: `github.com/BurntSushi/toml`.
+- Approved external dependencies: `github.com/BurntSushi/toml`, and
+  `golang.org/x/term` (which brings `golang.org/x/sys`) for zpctl's
+  prompt only: zpinit, the PID 1 binary, must not import it.
   Anything else needs explicit approval before `go get`.
 - If a design decision is ambiguous, ask before coding. The architecture
   is the result of multi-round discussion; re-litigating without surfacing
