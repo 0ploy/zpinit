@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **`zpctl COMMAND --help` prints the help for that command.** Before,
+  `zpctl stop --help` sent `--help` to zpinit as a service name and
+  answered `unknown service: --help`. `-h` works the same way.
+
 ## v0.13.0
 
 ### Changed

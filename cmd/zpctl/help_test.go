@@ -96,3 +96,77 @@ func TestPrintHelp(t *testing.T) {
 		t.Errorf("%d bold spans, want %d", got, want)
 	}
 }
+
+func TestWantsCommandHelp(t *testing.T) {
+	cases := []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"--help"}, true},
+		{[]string{"mysql", "--help"}, true},
+		{[]string{"-h"}, true},
+		{[]string{"mysql"}, false},
+		{[]string{"-f", "mysql"}, false},
+		{nil, false},
+	}
+	for _, c := range cases {
+		if got := wantsCommandHelp(c.args); got != c.want {
+			t.Errorf("wantsCommandHelp(%q) = %v, want %v", c.args, got, c.want)
+		}
+	}
+}
+
+func TestCommandHelpLines(t *testing.T) {
+	got := strings.Join(commandHelpLines("stop"), "\n")
+	want := "Usage: zpctl stop NAME[/N]...\n" +
+		"  Stop services and wait. --no-wait returns at once.\n" +
+		"\n" +
+		"Run 'zpctl help' for all commands and options."
+	if got != want {
+		t.Errorf("help for stop:\n%s\nwant:\n%s", got, want)
+	}
+
+	// reload has two entries, with and without NAME; both are shown.
+	if n := strings.Count(strings.Join(commandHelpLines("reload"), "\n"), "Usage: zpctl reload"); n != 2 {
+		t.Errorf("help for reload has %d usage lines, want 2", n)
+	}
+	// The client-side command is covered too.
+	if commandHelpLines("completion") == nil {
+		t.Error("no help for completion")
+	}
+	// An option is not a command, and neither is a typo.
+	for _, cmd := range []string{"--socket", "stpo", ""} {
+		if lines := commandHelpLines(cmd); lines != nil {
+			t.Errorf("commandHelpLines(%q) = %q, want nil", cmd, lines)
+		}
+	}
+
+	// Every command of the full help answers --help with its own lines.
+	for _, s := range helpSections() {
+		if s.Title == optionsTitle {
+			continue
+		}
+		for _, e := range s.Entries {
+			cmd, _, _ := strings.Cut(e.Name, " ")
+			for _, line := range commandHelpLines(cmd) {
+				if len(line) > ctlproto.HelpWidth {
+					t.Errorf("%s: line is %d columns, limit %d: %q", cmd, len(line), ctlproto.HelpWidth, line)
+				}
+			}
+		}
+	}
+}
+
+func TestPrintCommandHelp(t *testing.T) {
+	var known, unknown, full bytes.Buffer
+	printCommandHelp(&known, true, "stop")
+	if !strings.HasPrefix(known.String(), ansiBold+"Usage:"+ansiReset+" zpctl stop ") {
+		t.Errorf("coloured help for stop starts with %q", known.String())
+	}
+	// An unknown command gets the whole help instead of nothing.
+	printCommandHelp(&unknown, false, "stpo")
+	printHelp(&full, false)
+	if unknown.String() != full.String() {
+		t.Error("help for an unknown command is not the full help")
+	}
+}
