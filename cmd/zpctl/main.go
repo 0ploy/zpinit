@@ -99,6 +99,12 @@ func main() {
 		printHelp(os.Stderr, stderrColor)
 		os.Exit(1)
 	}
+	// `zpctl stop --help`: answered locally like the help itself, with
+	// the lines for that one command.
+	if wantsCommandHelp(args[1:]) {
+		printCommandHelp(os.Stdout, stdoutColor, args[0])
+		return
+	}
 	// Local as well: the script has to be printable while an image is
 	// built, where no zpinit runs.
 	if args[0] == "completion" {

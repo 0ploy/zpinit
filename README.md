@@ -377,7 +377,7 @@ zpctl reread                  # dry-run config diff
 zpctl shutdown                # stop every service and exit PID 1 (ends the container)
 zpctl upgrade [PATH]          # switch zpinit to the binary now on disk; services keep running
 zpctl completion bash         # print the Tab completion script for bash
-zpctl help
+zpctl help                    # all commands; zpctl COMMAND --help for one
 ```
 
 `NAME` selects a service (all its replicas if `replicas > 1`); `NAME/N`
